@@ -1,0 +1,61 @@
+namespace hemogen
+
+pub const PSG_CHANNELS: u32 = 3
+
+pub struct PSGChannel {
+    pub frequency: u16
+    pub volume: u8
+    pub active: bool
+}
+
+pub struct PSG {
+    pub channels: Vec<PSGChannel>
+    pub cycles: u64
+}
+
+pub fn PSG.new() -> PSG {
+    let channels: Vec<PSGChannel> = Vec.new()
+    let i: u32 = 0
+    while i < PSG_CHANNELS {
+        channels.push(PSGChannel { frequency: 0, volume: 0, active: false })
+        i += 1
+    }
+    PSG {
+        channels
+        cycles: 0
+    }
+}
+
+pub fn PSG.write(mut psg: PSG, value: u8) {
+    if (value & 0x80) != 0 {
+        let ch = ((value >> 5) & 3).to_u64()
+        if ch < PSG_CHANNELS.to_u64() {
+            let vol = value & 0x0f
+            psg.channels[ch].volume = vol
+            psg.channels[ch].active = vol != 0
+        }
+    } else {
+        let ch = ((value >> 5) & 3).to_u64()
+        if ch < PSG_CHANNELS.to_u64() {
+            let freq_low = (value & 0x0f).to_u16()
+            psg.channels[ch].frequency = (psg.channels[ch].frequency & 0x3f0) | freq_low
+        }
+    }
+}
+
+pub fn PSG.read(psg: PSG) -> u8 {
+    if psg.channels[0].active { 0x01 } else { 0 }
+}
+
+test "psg channels initialized" {
+    let psg = PSG.new()
+    assert psg.channels.len() == 3
+    assert !psg.channels[0].active
+}
+
+test "psg set volume" {
+    let psg = PSG.new()
+    psg.write(0x9f)
+    assert psg.channels[0].active
+    assert psg.channels[0].volume == 0x0f
+}
