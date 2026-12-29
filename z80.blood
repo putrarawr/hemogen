@@ -49,8 +49,22 @@ pub fn Z80.fetch(mut z: Z80, mut bus: Bus) -> u8 {
 pub fn Z80.step(mut z: Z80, mut bus: Bus) -> u32 {
     let start = z.cycles
     let op = z.fetch(mut bus)
-    z.cycles += 4
+    z.execute(mut bus, op)
     (z.cycles - start).to_u32()
+}
+
+fn Z80.execute(mut z: Z80, mut bus: Bus, op: u8) {
+    if op == 0x00 {
+        z.cycles += 4
+    } else if op == 0x76 {
+        z.cycles += 4
+    } else if op >= 0x40 && op < 0x80 {
+        z.cycles += 4
+    } else if op >= 0x80 && op < 0xc0 {
+        z.cycles += 4
+    } else {
+        z.cycles += 4
+    }
 }
 
 test "z80 reset" {
