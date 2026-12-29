@@ -58,10 +58,14 @@ Download [Tom Harte SingleStepTests](https://github.com/SingleStepTests/680x0):
 - Joypad input ✓
 - PPM output ✓
 
-**v2 (Planned)**
-- Z80 audio (PSG/YM2612)
-- Save state
-- PAL variant
+**v1.1 (Complete)**
+- Joypad controller ✓
+
+**v2 (In Progress)**
+- Z80 coprocessor (skeleton)
+- YM2612 FM synth (skeleton)
+- PSG sound generator (skeleton)
+- Audio output (planned)
 
 ## Testing
 
