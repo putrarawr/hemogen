@@ -1,6 +1,6 @@
 # Hemogen
 
-Sega Genesis / Mega Drive emulator written in [Blood](https://blood-lang.org), a modern systems language.
+A **Blood version of [genesis](https://github.com/mohrt/genesis)** — a Sega Genesis / Mega Drive emulator — rewritten in [Blood](https://blood-lang.org), a modern systems language. The 68000 CPU and VDP are ported from the original TypeScript implementation.
 
 [![Built with Blood](https://img.shields.io/badge/built%20with-Blood%200.0.26-blue)](https://blood-lang.org)
 
