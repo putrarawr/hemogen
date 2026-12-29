@@ -1,0 +1,110 @@
+namespace hemogen
+
+pub const SAMPLE_RATE: u32 = 44100
+pub const CHANNELS: u32 = 2
+
+pub struct WavHeader {
+    pub chunk_id: [u8; 4]
+    pub chunk_size: u32
+    pub format: [u8; 4]
+    pub subchunk1_id: [u8; 4]
+    pub subchunk1_size: u32
+    pub audio_format: u16
+    pub num_channels: u16
+    pub sample_rate: u32
+    pub byte_rate: u32
+    pub block_align: u16
+    pub bits_per_sample: u16
+    pub subchunk2_id: [u8; 4]
+    pub subchunk2_size: u32
+}
+
+pub fn WavHeader.new(sample_count: u32) -> WavHeader {
+    let subchunk2_size = sample_count * 2 * 2
+    let byte_rate = SAMPLE_RATE * 2 * 2
+    WavHeader {
+        chunk_id: [82, 73, 70, 70]
+        chunk_size: 36 + subchunk2_size
+        format: [87, 65, 86, 69]
+        subchunk1_id: [102, 109, 116, 32]
+        subchunk1_size: 16
+        audio_format: 1
+        num_channels: 2
+        sample_rate: SAMPLE_RATE
+        byte_rate
+        block_align: 4
+        bits_per_sample: 16
+        subchunk2_id: [100, 97, 116, 97]
+        subchunk2_size
+    }
+}
+
+pub fn WavHeader.to_bytes(h: WavHeader) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let i: u32 = 0
+    while i < 4 {
+        out.push(h.chunk_id[i.to_u64()])
+        i += 1
+    }
+    out.push((h.chunk_size & 0xff).to_u8())
+    out.push(((h.chunk_size >> 8) & 0xff).to_u8())
+    out.push(((h.chunk_size >> 16) & 0xff).to_u8())
+    out.push(((h.chunk_size >> 24) & 0xff).to_u8())
+    i = 0
+    while i < 4 {
+        out.push(h.format[i.to_u64()])
+        i += 1
+    }
+    i = 0
+    while i < 4 {
+        out.push(h.subchunk1_id[i.to_u64()])
+        i += 1
+    }
+    out.push((h.subchunk1_size & 0xff).to_u8())
+    out.push(((h.subchunk1_size >> 8) & 0xff).to_u8())
+    out.push(((h.subchunk1_size >> 16) & 0xff).to_u8())
+    out.push(((h.subchunk1_size >> 24) & 0xff).to_u8())
+    out.push((h.audio_format & 0xff).to_u8())
+    out.push(((h.audio_format >> 8) & 0xff).to_u8())
+    out.push((h.num_channels & 0xff).to_u8())
+    out.push(((h.num_channels >> 8) & 0xff).to_u8())
+    out.push((h.sample_rate & 0xff).to_u8())
+    out.push(((h.sample_rate >> 8) & 0xff).to_u8())
+    out.push(((h.sample_rate >> 16) & 0xff).to_u8())
+    out.push(((h.sample_rate >> 24) & 0xff).to_u8())
+    out.push((h.byte_rate & 0xff).to_u8())
+    out.push(((h.byte_rate >> 8) & 0xff).to_u8())
+    out.push(((h.byte_rate >> 16) & 0xff).to_u8())
+    out.push(((h.byte_rate >> 24) & 0xff).to_u8())
+    out.push((h.block_align & 0xff).to_u8())
+    out.push(((h.block_align >> 8) & 0xff).to_u8())
+    out.push((h.bits_per_sample & 0xff).to_u8())
+    out.push(((h.bits_per_sample >> 8) & 0xff).to_u8())
+    i = 0
+    while i < 4 {
+        out.push(h.subchunk2_id[i.to_u64()])
+        i += 1
+    }
+    out.push((h.subchunk2_size & 0xff).to_u8())
+    out.push(((h.subchunk2_size >> 8) & 0xff).to_u8())
+    out.push(((h.subchunk2_size >> 16) & 0xff).to_u8())
+    out.push(((h.subchunk2_size >> 24) & 0xff).to_u8())
+    out
+}
+
+test "wav header creation" {
+    let h = WavHeader.new(44100)
+    assert h.sample_rate == 44100
+    assert h.num_channels == 2
+    assert h.audio_format == 1
+}
+
+test "wav header to bytes" {
+    let h = WavHeader.new(1000)
+    let bytes = h.to_bytes()
+    assert bytes.len() == 44
+    assert bytes[0] == 82
+    assert bytes[1] == 73
+    assert bytes[2] == 70
+    assert bytes[3] == 70
+}
