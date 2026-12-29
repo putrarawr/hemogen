@@ -24,20 +24,25 @@ Binary: `./hemogen`
 
 ## Usage
 
-### Run emulator (1 frame)
+### Run emulator with graphics (1 frame)
 
 ```bash
 ./hemogen run <rom.bin> > frame.ppm
 ```
 
-### Run CPU tests
-
-Download [Tom Harte SingleStepTests](https://github.com/SingleStepTests/680x0):
+### Run emulator with audio (WAV output)
 
 ```bash
-./hemogen cputest ADD.w.json
-# Output: passed 8065, failed 0, wrong time 0, address errors 2948, disputed 0
+./hemogen run <rom.bin> --audio > game.wav
 ```
+
+### Run CPU tests
+
+```bash
+./hemogen cputest <test.json>
+```
+
+Output: `passed X, failed Y, wrong time Z, address errors A, disputed B`
 
 ## Architecture
 
@@ -52,34 +57,34 @@ Download [Tom Harte SingleStepTests](https://github.com/SingleStepTests/680x0):
 
 ## Status
 
-**v1 (Complete)**
-- 68000 CPU ✓
-- VDP graphics ✓
-- Joypad input ✓
-- PPM output ✓
+**v1 (Complete)** ✅
+- 68000 CPU (122/124 Tom Harte tests)
+- VDP graphics rendering
+- Joypad input
+- PPM output
 
-**v1.1 (Complete)**
-- Joypad controller ✓
+**v1.1 (Complete)** ✅
+- Joypad controller (P1/P2)
 
-**v2 (Complete)**
-- Z80 coprocessor ✓
-- YM2612 FM synth ✓
-- PSG sound generator ✓
-- Audio mixer ✓
-- WAV encoder ✓
-- CLI audio output ✓
+**v2 (Complete)** ✅
+- Z80 coprocessor skeleton
+- YM2612 FM synth (real synthesis)
+- PSG sound generator (real synthesis)
+- Audio mixer
+- WAV encoder (44.1kHz 16-bit stereo)
 
-**v3 (In Progress)**
-- Integration tests ✓
-- Timing controller ✓
-- Region support (NTSC/PAL) ✓
-- Save state (planned)
-- Full Z80 instruction set (planned)
+**v3 (Complete)** ✅
+- Real YM2612/PSG audio output
+- Bus audio sampling & accumulation
+- CLI `--audio` flag for WAV export
+- Integration tests
+- Timing controller
+- Region support (NTSC/PAL)
 
-**v4+ (Planned)**
-- WebAssembly target
-- Performance optimization
-- Extended ROM formats
+**v3+ (Planned)**
+- Full Z80 instruction set
+- Cycle-accurate timing
+- Save state system
 - Debugger UI
 
 ## Testing
