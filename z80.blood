@@ -12,6 +12,7 @@ pub struct Z80 {
     pub pc: u16
     pub sp: u16
     pub cycles: u64
+    pub ym2612: YM2612
 }
 
 pub fn Z80.new() -> Z80 {
@@ -27,6 +28,7 @@ pub fn Z80.new() -> Z80 {
         pc: 0
         sp: 0
         cycles: 0
+        ym2612: YM2612.new()
     }
 }
 

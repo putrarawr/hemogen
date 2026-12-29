@@ -1,0 +1,58 @@
+namespace hemogen
+
+pub const YM2612_CHANNELS: u32 = 6
+
+pub struct YM2612Channel {
+    pub note: u8
+    pub volume: u8
+    pub active: bool
+}
+
+pub struct YM2612 {
+    pub channels: Vec<YM2612Channel>
+    pub cycles: u64
+}
+
+pub fn YM2612.new() -> YM2612 {
+    let channels: Vec<YM2612Channel> = Vec.new()
+    let i: u32 = 0
+    while i < YM2612_CHANNELS {
+        channels.push(YM2612Channel { note: 0, volume: 0, active: false })
+        i += 1
+    }
+    YM2612 {
+        channels
+        cycles: 0
+    }
+}
+
+pub fn YM2612.write(mut ym: YM2612, addr: u8, value: u8) {
+    if addr >= 0x28 && addr < 0x2f {
+        let ch = (addr - 0x28).to_u64()
+        if ch < YM2612_CHANNELS.to_u64() {
+            ym.channels[ch].active = (value & 0xf0) != 0
+            ym.channels[ch].volume = (value & 0x7f)
+        }
+    }
+}
+
+pub fn YM2612.read(ym: YM2612, addr: u8) -> u8 {
+    if addr == 0 {
+        0x01
+    } else {
+        0
+    }
+}
+
+test "ym2612 channels initialized" {
+    let ym = YM2612.new()
+    assert ym.channels.len() == 6
+    assert !ym.channels[0].active
+}
+
+test "ym2612 write channel" {
+    let ym = YM2612.new()
+    ym.write(0x28, 0xf0)
+    assert ym.channels[0].active
+    assert ym.channels[0].volume == 0x70
+}
