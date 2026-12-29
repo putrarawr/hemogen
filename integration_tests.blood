@@ -1,0 +1,82 @@
+namespace hemogen
+
+pub fn create_test_rom_with_audio() -> Vec<u8> {
+    let rom: Vec<u8> = Vec.filled(65536u64, 0u8)
+    rom[0] = 0x00
+    rom[1] = 0xff
+    rom[2] = 0x00
+    rom[3] = 0x00
+    rom[4] = 0x00
+    rom[5] = 0x00
+    rom[6] = 0x02
+    rom[7] = 0x00
+    rom[0x200] = 0x4e
+    rom[0x201] = 0x71
+    rom
+}
+
+test "integration: rom loads and runs 1 frame" {
+    let rom = create_test_rom_with_audio()
+    let cpu = Cpu.new()
+    let bus = Bus.new(move rom)
+    cpu.reset(mut bus)
+    assert cpu.pc == 0x200
+    assert cpu.a[7] == 0xff0000
+    let start_frames = bus.vdp.frames
+    let frame_count: u32 = 0
+    while bus.vdp.frames < start_frames + 1 {
+        let cycles = cpu.step(mut bus)
+        bus.tick(cycles)
+        frame_count += 1
+        if frame_count > 1000000 {
+            break
+        }
+    }
+    assert bus.vdp.frames == start_frames + 1
+}
+
+test "integration: vdp renders frame" {
+    let rom = create_test_rom_with_audio()
+    let cpu = Cpu.new()
+    let bus = Bus.new(move rom)
+    cpu.reset(mut bus)
+    let start_frames = bus.vdp.frames
+    while bus.vdp.frames < start_frames + 1 {
+        let cycles = cpu.step(mut bus)
+        bus.tick(cycles)
+    }
+    let frame = frame_ppm(bus.vdp)
+    assert frame.len() > 0
+    assert frame[0] == 80
+    assert frame[1] == 54
+    assert frame[2] == 10
+}
+
+test "integration: z80 runs basic instruction" {
+    let z = Z80.new()
+    let bus = Bus.new(Vec.new())
+    z.reset()
+    assert z.pc == 0
+    let cycles = z.step(mut bus)
+    assert cycles > 0
+    assert z.pc == 1
+}
+
+test "integration: audio mixer produces output" {
+    let mixer = AudioMixer.new()
+    mixer.add_ym_sample(100i16)
+    mixer.add_psg_sample(50i16)
+    mixer.mix()
+    assert mixer.output_buffer[0] == 75i16
+}
+
+test "integration: wav header valid" {
+    let header = WavHeader.new(44100)
+    let bytes = header.to_bytes()
+    assert bytes.len() == 44
+    assert bytes[0] == 82
+    assert bytes[1] == 73
+    assert bytes[2] == 70
+    assert bytes[3] == 70
+    assert header.sample_rate == 44100
+}
