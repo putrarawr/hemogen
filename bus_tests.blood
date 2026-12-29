@@ -47,8 +47,8 @@ test "z80 stub reads zero and ignores writes" {
 test "io and bank registers store values" {
     let bus = bus_with([0, 0, 0, 0])
     assert bus.read_u8(0xa10001) == 0x80
-    bus.write_u8(0xa10003, 0x5a)
-    assert bus.read_u8(0xa10003) == 0x5a
+    bus.write_u8(0xa1000c, 0x5a)
+    assert bus.read_u8(0xa1000c) == 0x5a
     bus.write_u16(0xa13000, 0x0003)
     assert bus.read_u8(0xa13000) == 0x00
     assert bus.read_u8(0xa13001) == 0x03

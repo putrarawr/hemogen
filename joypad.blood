@@ -1,5 +1,7 @@
 namespace hemogen
 
+// P1/P2 state bit layout (active-high, 1 = pressed):
+// bit0 Up, bit1 Down, bit2 Left, bit3 Right, bit4 B, bit5 C, bit6 A, bit7 Start
 pub struct Joypad {
     pub p1_data: u8
     pub p2_data: u8
@@ -9,18 +11,29 @@ pub struct Joypad {
 
 pub fn Joypad.new() -> Joypad {
     Joypad {
-        p1_data: 0xff
-        p2_data: 0xff
+        p1_data: 0
+        p2_data: 0
         p1_ctrl: 0x00
         p2_ctrl: 0x00
     }
 }
 
+fn joy_read_port(data: u8, ctrl: u8) -> u8 {
+    let th = (ctrl & 0x40) != 0
+    let nib: u8 = if th { (data >> 4) & 0x0f } else { data & 0x0f }
+    let pressed = (0xff ^ nib) & 0x0f
+    if th {
+        0x70 | pressed
+    } else {
+        0xf0 | pressed
+    }
+}
+
 pub fn Joypad.read(j: Joypad, port: u32) -> u8 {
     if port == 0xa10003 {
-        j.p1_data
+        joy_read_port(j.p1_data, j.p1_ctrl)
     } else if port == 0xa10005 {
-        j.p2_data
+        joy_read_port(j.p2_data, j.p2_ctrl)
     } else if port == 0xa10004 {
         (j.p1_ctrl & 0x40) | 0x3f
     } else if port == 0xa10006 {
@@ -39,8 +52,27 @@ pub fn Joypad.write(mut j: Joypad, port: u32, value: u8) {
 }
 
 pub fn Joypad.set_p1(mut j: Joypad, up: bool, down: bool, left: bool, right: bool, a: bool, b: bool, c: bool, start: bool) {
-    let d: u32 = (if !right { 0 } else { 1 }) | (if !left { 0 } else { 2 }) | (if !down { 0 } else { 4 }) | (if !up { 0 } else { 8 }) | (if !b { 0 } else { 16 }) | (if !c { 0 } else { 32 }) | (if !start { 0 } else { 64 })
-    j.p1_data = d.to_u8()
+    let d: u8 = (if up { 1 } else { 0 })
+        | (if down { 2 } else { 0 })
+        | (if left { 4 } else { 0 })
+        | (if right { 8 } else { 0 })
+        | (if b { 16 } else { 0 })
+        | (if c { 32 } else { 0 })
+        | (if a { 64 } else { 0 })
+        | (if start { 128 } else { 0 })
+    j.p1_data = d
+}
+
+pub fn Joypad.set_p2(mut j: Joypad, up: bool, down: bool, left: bool, right: bool, a: bool, b: bool, c: bool, start: bool) {
+    let d: u8 = (if up { 1 } else { 0 })
+        | (if down { 2 } else { 0 })
+        | (if left { 4 } else { 0 })
+        | (if right { 8 } else { 0 })
+        | (if b { 16 } else { 0 })
+        | (if c { 32 } else { 0 })
+        | (if a { 64 } else { 0 })
+        | (if start { 128 } else { 0 })
+    j.p2_data = d
 }
 
 test "joypad default all released" {
@@ -49,12 +81,23 @@ test "joypad default all released" {
     assert j.read(0xa10005) == 0xff
 }
 
-test "joypad set p1 buttons" {
+test "joypad p1 active low th low" {
     let j = Joypad.new()
-    j.set_p1(false, true, false, true, true, true, true, true)
+    j.set_p1(false, true, false, true, false, false, false, false)
     let data = j.read(0xa10003)
     assert (data & 0x01) == 0x01
     assert (data & 0x02) == 0x00
-    assert (data & 0x04) == 0x00
+    assert (data & 0x04) == 0x01
     assert (data & 0x08) == 0x00
+}
+
+test "joypad p1 th high reads buttons" {
+    let j = Joypad.new()
+    j.write(0xa10004, 0x40)
+    j.set_p1(false, false, false, false, true, true, false, false)
+    let data = j.read(0xa10003)
+    assert (data & 0x01) == 0x00
+    assert (data & 0x02) == 0x00
+    assert (data & 0x04) == 0x01
+    assert (data & 0x08) == 0x01
 }

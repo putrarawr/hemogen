@@ -4,35 +4,50 @@ pub const YM2612_CHANNELS: u32 = 6
 pub const YM2612_OPERATORS: u32 = 4
 
 pub struct YM2612Operator {
+    pub dt: u8
+    pub mul: u8
+    pub tl: u8
     pub ar: u8
     pub dr: u8
     pub sr: u8
     pub rr: u8
-    pub tl: u8
-    pub output: i16
+    pub sl: u8
+    pub key: bool
+    pub phase: u32
+    pub env: i32
+    pub output: i32
 }
 
 pub struct YM2612Channel {
-    pub note: u8
-    pub volume: u8
-    pub active: bool
-    pub operators: Vec<YM2612Operator>
+    pub fnum: u16
+    pub block: u8
     pub algorithm: u8
     pub feedback: u8
+    pub pan: u8
+    pub active: bool
+    pub operators: Vec<YM2612Operator>
 }
 
 pub struct YM2612 {
     pub channels: Vec<YM2612Channel>
+    pub addr_latch: u16
+    pub status: u8
     pub cycles: u64
 }
 
 pub fn YM2612Operator.new() -> YM2612Operator {
     YM2612Operator {
-        ar: 0
+        dt: 0
+        mul: 1
+        tl: 0
+        ar: 31
         dr: 0
         sr: 0
         rr: 0
-        tl: 0
+        sl: 0
+        key: false
+        phase: 0
+        env: 127
         output: 0
     }
 }
@@ -45,12 +60,13 @@ pub fn YM2612Channel.new() -> YM2612Channel {
         i += 1
     }
     YM2612Channel {
-        note: 0
-        volume: 0
-        active: false
-        operators: ops
+        fnum: 0
+        block: 0
         algorithm: 0
         feedback: 0
+        pan: 0
+        active: false
+        operators: ops
     }
 }
 
@@ -63,31 +79,264 @@ pub fn YM2612.new() -> YM2612 {
     }
     YM2612 {
         channels
+        addr_latch: 0
+        status: 0
         cycles: 0
     }
 }
 
-pub fn YM2612.write(mut ym: YM2612, addr: u8, value: u8) {
-    if addr >= 0x28 && addr < 0x2f {
-        let ch = (addr - 0x28).to_u64()
-        if ch < YM2612_CHANNELS.to_u64() {
-            ym.channels[ch].active = (value & 0xf0) != 0
-            ym.channels[ch].volume = (value & 0x7f)
-        }
-    } else if addr >= 0xb0 && addr < 0xb7 {
-        let ch = (addr - 0xb0).to_u64()
-        if ch < YM2612_CHANNELS.to_u64() {
-            ym.channels[ch].algorithm = (value & 7)
-            ym.channels[ch].feedback = ((value >> 3) & 7)
+pub fn YM2612.write_port(mut ym: YM2612, port: u8, value: u8) {
+    let bank: u16 = if port >= 2 { 0x100 } else { 0 }
+    if (port & 1) == 0 {
+        ym.addr_latch = value.to_u16() | bank
+    } else {
+        let reg = ym.addr_latch
+        ym.write_reg(reg, value)
+    }
+}
+
+pub fn YM2612.key_on_channel(mut ym: YM2612, ch: u64) {
+    if ch < ym.channels.len() {
+        ym.channels[ch].active = true
+        let i: u64 = 0
+        while i < ym.channels[ch].operators.len() {
+            ym.channels[ch].operators[i].key = true
+            ym.channels[ch].operators[i].env = 0
+            i += 1
         }
     }
 }
 
+pub fn YM2612.key_off_channel(mut ym: YM2612, ch: u64) {
+    if ch < ym.channels.len() {
+        ym.channels[ch].active = false
+        let i: u64 = 0
+        while i < ym.channels[ch].operators.len() {
+            ym.channels[ch].operators[i].key = false
+            i += 1
+        }
+    }
+}
+
+pub fn YM2612.write_reg(mut ym: YM2612, addr: u16, value: u8) {
+    let bank: u16 = (addr >> 8) & 1
+    let reg: u16 = addr & 0xff
+    if reg == 0x28 {
+        if value == 0 {
+            let i: u64 = 0
+            while i < 6 {
+                ym.key_off_channel(i)
+                i += 1
+            }
+        } else {
+            let mask: u8 = (value >> 4) & 7
+            if (mask & 1) != 0 { ym.key_on_channel(0) }
+            if (mask & 2) != 0 { ym.key_on_channel(1) }
+            if (mask & 4) != 0 { ym.key_on_channel(2) }
+            if (value & 0x08) != 0 {
+                ym.key_on_channel(3)
+                ym.key_on_channel(4)
+                ym.key_on_channel(5)
+            }
+        }
+    } else if reg >= 0x30 && reg <= 0x9f {
+        let ch_slot: u16 = reg & 3
+        if ch_slot < 3 {
+            let ch: u64 = (bank * 3 + ch_slot).to_u64()
+            let op_idx: u64 = ((reg >> 2) & 3).to_u64()
+            let group: u16 = (reg >> 4) & 0xf
+            if ch < ym.channels.len() && op_idx < 4 {
+                let op = ym.channels[ch].operators[op_idx]
+                if group == 3 {
+                    op.dt = (value >> 4) & 7
+                    op.mul = value & 0x0f
+                } else if group == 4 {
+                    op.tl = value & 0x7f
+                } else if group == 5 {
+                    op.ar = value & 0x1f
+                } else if group == 6 {
+                    op.dr = value & 0x1f
+                } else if group == 7 {
+                    op.sr = value & 0x1f
+                } else if group == 8 {
+                    op.sl = (value >> 4) & 0x0f
+                    op.rr = value & 0x0f
+                }
+                ym.channels[ch].operators[op_idx] = op
+            }
+        }
+    } else if reg >= 0xa0 && reg <= 0xae {
+        let ch_slot: u16 = reg & 3
+        if ch_slot < 3 {
+            let ch: u64 = (bank * 3 + ch_slot).to_u64()
+            if ch < ym.channels.len() {
+                let chan = ym.channels[ch]
+                if (reg & 4) == 0 {
+                    chan.fnum = (chan.fnum & 0x300) | value.to_u16()
+                } else {
+                    chan.fnum = (chan.fnum & 0xff) | ((value & 3).to_u16() << 8)
+                    chan.block = (value >> 3) & 7
+                }
+                ym.channels[ch] = chan
+            }
+        }
+    } else if reg >= 0xb0 && reg <= 0xb6 {
+        let ch_slot: u16 = reg & 3
+        if ch_slot < 3 {
+            let ch: u64 = (bank * 3 + ch_slot).to_u64()
+            if ch < ym.channels.len() {
+                let chan = ym.channels[ch]
+                chan.algorithm = value & 7
+                chan.feedback = (value >> 3) & 7
+                if reg == 0xb4 {
+                    chan.pan = (value >> 6) & 3
+                }
+                ym.channels[ch] = chan
+            }
+        }
+    }
+}
+
+pub fn YM2612.write(mut ym: YM2612, addr: u8, value: u8) {
+    ym.write_reg(addr.to_u16(), value)
+}
+
 pub fn YM2612.read(ym: YM2612, addr: u8) -> u8 {
     if addr == 0 {
-        0x01
+        ym.status
     } else {
         0
+    }
+}
+
+fn ym_sine(idx: u8) -> i32 {
+    let t: [i32; 256] = [0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 51, 54, 57, 60, 63, 65, 68, 71, 73, 76, 78, 81, 83, 85, 88, 90, 92, 94, 96, 98, 100, 102, 104, 106, 107, 109, 111, 112, 113, 115, 116, 117, 118, 120, 121, 122, 122, 123, 124, 125, 125, 126, 126, 126, 127, 127, 127, 127, 127, 127, 127, 126, 126, 126, 125, 125, 124, 123, 122, 122, 121, 120, 118, 117, 116, 115, 113, 112, 111, 109, 107, 106, 104, 102, 100, 98, 96, 94, 92, 90, 88, 85, 83, 81, 78, 76, 73, 71, 68, 65, 63, 60, 57, 54, 51, 49, 46, 43, 40, 37, 34, 31, 28, 25, 22, 19, 16, 12, 9, 6, 3, 0, -3, -6, -9, -12, -16, -19, -22, -25, -28, -31, -34, -37, -40, -43, -46, -49, -51, -54, -57, -60, -63, -65, -68, -71, -73, -76, -78, -81, -83, -85, -88, -90, -92, -94, -96, -98, -100, -102, -104, -106, -107, -109, -111, -112, -113, -115, -116, -117, -118, -120, -121, -122, -122, -123, -124, -125, -125, -126, -126, -126, -127, -127, -127, -127, -127, -127, -127, -126, -126, -126, -125, -125, -124, -123, -122, -122, -121, -120, -118, -117, -116, -115, -113, -112, -111, -109, -107, -106, -104, -102, -100, -98, -96, -94, -92, -90, -88, -85, -83, -81, -78, -76, -73, -71, -68, -65, -63, -60, -57, -54, -51, -49, -46, -43, -40, -37, -34, -31, -28, -25, -22, -19, -16, -12, -9, -6, -3]
+    t[idx.to_u64()]
+}
+
+fn ym_operator_sample(mut op: YM2612Operator, fnum: u16, block: u8, mod_phase: i32) -> i32 {
+    let mul: u64 = if op.mul == 0 { 1 } else { op.mul.to_u64() }
+    let shift: u32 = (block & 7).to_u32()
+    let base: u64 = (fnum.to_u64().wrapping_mul(mul)) << shift
+    let step: u64 = (base.wrapping_mul(3107u64)) / 44100u64
+    op.phase = op.phase.wrapping_add(step.to_u32())
+    if op.key {
+        if op.ar != 0 {
+            if op.env > 0 {
+                let rate: i32 = 2 + (op.ar.to_i32() / 2)
+                op.env -= rate
+                if op.env < 0 { op.env = 0 }
+            }
+            let target: i32 = op.sl.to_i32() * 3
+            if op.env < target {
+                let rate: i32 = 1 + (op.dr.to_i32() / 4)
+                op.env += rate
+                if op.env > target { op.env = target }
+            }
+        }
+    } else {
+        if op.env < 127 {
+            let rate: i32 = 1 + (op.rr.to_i32() / 2)
+            op.env += rate
+            if op.env > 127 { op.env = 127 }
+        }
+    }
+    let rel: i32 = 127 - op.tl.to_i32() - op.env
+    if rel <= 0 {
+        op.output = 0
+        0
+    } else {
+        let p: i32 = op.phase.to_i32().wrapping_add(mod_phase)
+        let idx: u8 = ((p >> 8) & 0xff).to_u8()
+        let s = ym_sine(idx)
+        let out: i32 = (s * rel) / 2
+        op.output = out
+        out
+    }
+}
+
+fn ym_channel_sample(mut ch: YM2612Channel) -> i32 {
+    let o0 = ch.operators[0]
+    let o1 = ch.operators[1]
+    let o2 = ch.operators[2]
+    let o3 = ch.operators[3]
+    let fb: i32 = (o0.output * ch.feedback.to_i32()) / 4
+    let alg: u8 = ch.algorithm
+    
+    let out: i32 = if alg == 0 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, s1 * 2)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, s2 * 2)
+        s3
+    } else if alg == 1 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, (s1 + s2) * 2)
+        s3
+    } else if alg == 2 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, s1 * 2)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, 0)
+        s3 + s2
+    } else if alg == 3 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, (s1 + s2) * 2)
+        s3
+    } else if alg == 4 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, s2 * 2)
+        s1 + s3
+    } else if alg == 5 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, s0 * 2)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, 0)
+        s1 + s2 + s3
+    } else if alg == 6 {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, 0)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, 0)
+        s0 + s1 + s2 + s3
+    } else {
+        let s0 = ym_operator_sample(o0, ch.fnum, ch.block, fb)
+        let s1 = ym_operator_sample(o1, ch.fnum, ch.block, 0)
+        let s2 = ym_operator_sample(o2, ch.fnum, ch.block, 0)
+        let s3 = ym_operator_sample(o3, ch.fnum, ch.block, 0)
+        s0 + s1 + s2 + s3
+    }
+    
+    ch.operators[0] = o0
+    ch.operators[1] = o1
+    ch.operators[2] = o2
+    ch.operators[3] = o3
+    out
+}
+
+pub fn YM2612.next_sample(mut ym: YM2612) -> i16 {
+    let total: i32 = 0
+    let i: u64 = 0
+    while i < ym.channels.len() {
+        let ch = ym.channels[i]
+        let s = ym_channel_sample(mut ch)
+        ym.channels[i] = ch
+        total += s
+        i += 1
+    }
+    ym.cycles += 1
+    if total > 32767 {
+        32767i16
+    } else if total < -32768 {
+        -32768i16
+    } else {
+        total.to_i16()
     }
 }
 
@@ -96,13 +345,26 @@ test "ym2612 channels initialized" {
     assert ym.channels.len() == 6
     assert !ym.channels[0].active
     assert ym.channels[0].operators.len() == 4
+    assert ym.channels[0].operators[0].env == 127
 }
 
-test "ym2612 write channel" {
+test "ym2612 key on channel" {
     let ym = YM2612.new()
     ym.write(0x28, 0xf0)
     assert ym.channels[0].active
-    assert ym.channels[0].volume == 0x70
+    assert ym.channels[1].active
+    assert ym.channels[2].active
+    assert ym.channels[3].active == false
+    assert ym.channels[0].operators[0].key
+    assert ym.channels[0].operators[0].env == 0
+}
+
+test "ym2612 key off channel" {
+    let ym = YM2612.new()
+    ym.write(0x28, 0xf0)
+    ym.write(0x28, 0x00)
+    assert !ym.channels[0].active
+    assert !ym.channels[0].operators[0].key
 }
 
 test "ym2612 set algorithm" {
@@ -110,4 +372,69 @@ test "ym2612 set algorithm" {
     ym.write(0xb0, 0x03)
     assert ym.channels[0].algorithm == 3
     assert ym.channels[0].feedback == 0
+    ym.write(0xb0, 0x0b)
+    assert ym.channels[0].algorithm == 3
+    assert ym.channels[0].feedback == 1
+}
+
+test "ym2612 frequency and block" {
+    let ym = YM2612.new()
+    ym.write(0xa0, 0x22)
+    ym.write(0xa4, 0x25)
+    assert ym.channels[0].fnum == 0x122
+    assert ym.channels[0].block == 4
+}
+
+test "ym2612 operator parameters" {
+    let ym = YM2612.new()
+    ym.write(0x34, 0x12)
+    assert ym.channels[0].operators[1].mul == 2
+    ym.write(0x44, 0x20)
+    assert ym.channels[0].operators[1].tl == 0x20
+    ym.write(0x54, 0x1f)
+    assert ym.channels[0].operators[1].ar == 0x1f
+}
+
+test "ym2612 silent when no key on" {
+    let ym = YM2612.new()
+    let s = ym.next_sample()
+    assert s == 0i16
+}
+
+test "ym2612 produces sound after key on" {
+    let ym = YM2612.new()
+    ym.write(0xb0, 0x07)
+    ym.write(0xa0, 0x44)
+    ym.write(0xa4, 0x22)
+    ym.write(0x28, 0xf0)
+    let peak: i32 = 0
+    let i: u32 = 0
+    while i < 2000 {
+        let s = ym.next_sample()
+        let a: i32 = if s < 0 { -s.to_i32() } else { s.to_i32() }
+        if a > peak { peak = a }
+        i += 1
+    }
+    assert peak > 100
+}
+
+test "ym2612 release decays to silence" {
+    let ym = YM2612.new()
+    ym.write(0xb0, 0x07)
+    ym.write(0xa0, 0x44)
+    ym.write(0xa4, 0x22)
+    ym.write(0x28, 0xf0)
+    let i: u32 = 0
+    while i < 300 {
+        let s = ym.next_sample()
+        i += 1
+    }
+    ym.write(0x28, 0x00)
+    let j: u32 = 0
+    while j < 4000 {
+        let s = ym.next_sample()
+        j += 1
+    }
+    let s = ym.next_sample()
+    assert s == 0i16
 }

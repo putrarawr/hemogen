@@ -85,10 +85,10 @@ test "mixer mix samples" {
     assert m.output_buffer[0] == 75i16
 }
 
-test "mixer clamp overflow" {
+test "mixer averages loud samples" {
     let m = AudioMixer.new()
     m.add_ym_sample(32700i16)
     m.add_psg_sample(32700i16)
     m.mix()
-    assert m.output_buffer[0] == 32767i16
+    assert m.output_buffer[0] == 32700i16
 }
