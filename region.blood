@@ -1,0 +1,69 @@
+namespace hemogen
+
+pub enum Region {
+    NTSC
+    PAL
+}
+
+pub struct RegionConfig {
+    pub r#region: Region
+    pub cycles_per_line: u32
+    pub lines_per_frame: u32
+    pub frame_rate: u32
+    pub sample_rate: u32
+}
+
+pub fn RegionConfig.ntsc() -> RegionConfig {
+    RegionConfig {
+        r#region: Region.NTSC
+        cycles_per_line: 488
+        lines_per_frame: 262
+        frame_rate: 60
+        sample_rate: 44100
+    }
+}
+
+pub fn RegionConfig.pal() -> RegionConfig {
+    RegionConfig {
+        r#region: Region.PAL
+        cycles_per_line: 488
+        lines_per_frame: 313
+        frame_rate: 50
+        sample_rate: 44100
+    }
+}
+
+pub fn RegionConfig.total_cycles_per_frame(rc: RegionConfig) -> u32 {
+    rc.cycles_per_line * rc.lines_per_frame
+}
+
+pub fn RegionConfig.from_rom_header(rom: Rom) -> RegionConfig {
+    let header_region = rom.bytes[0x1f0]
+    if header_region == 80 || header_region == 69 {
+        RegionConfig.pal()
+    } else {
+        RegionConfig.ntsc()
+    }
+}
+
+test "region ntsc config" {
+    let cfg = RegionConfig.ntsc()
+    assert cfg.frame_rate == 60
+    assert cfg.lines_per_frame == 262
+    assert cfg.total_cycles_per_frame() == 488 * 262
+}
+
+test "region pal config" {
+    let cfg = RegionConfig.pal()
+    assert cfg.frame_rate == 50
+    assert cfg.lines_per_frame == 313
+    assert cfg.total_cycles_per_frame() == 488 * 313
+}
+
+test "region cycle difference" {
+    let ntsc = RegionConfig.ntsc()
+    let pal = RegionConfig.pal()
+    let ntsc_total = ntsc.total_cycles_per_frame()
+    let pal_total = pal.total_cycles_per_frame()
+    assert pal_total > ntsc_total
+}
