@@ -9,20 +9,22 @@ fn run_emulation(rom_path: str, audio_output: bool) needs { std.sys.Fs, std.sys.
     let cpu = Cpu.new()
     let bus = Bus.new(move rom.bytes)
     cpu.reset(mut bus)
+    if audio_output {
+        bus.audio_enabled = true
+    }
     let start_frames = bus.vdp.frames
-    let mixer = AudioMixer.new()
     while bus.vdp.frames < start_frames + 1 {
         let cycles = cpu.step(mut bus)
         bus.tick(cycles)
     }
     if audio_output {
-        let header = WavHeader.new(4410)
+        let header = WavHeader.new(bus.audio_buffer.len().to_u32() / 2)
         let header_bytes = header.to_bytes()
         std.sys.Stdio.write_out(header_bytes)?
         let audio_bytes: Vec<u8> = Vec.new()
         let i: u64 = 0
-        while i < mixer.output_buffer.len() {
-            let sample = mixer.output_buffer[i]
+        while i < bus.audio_buffer.len() {
+            let sample = bus.audio_buffer[i]
             audio_bytes.push((sample & 0xff).to_u8())
             audio_bytes.push(((sample >> 8) & 0xff).to_u8())
             i += 1
