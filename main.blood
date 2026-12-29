@@ -1,26 +1,50 @@
 namespace hemogen
 
 fn usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("usage: hemogen run <rom> [--audio|--interactive]\n")?
+    std.sys.Stdio.write_out("usage: hemogen run <rom> [--audio] [--frames <n>] [--interactive]\n")?
     std.sys.Stdio.write_out("       hemogen cputest <file.json>\n")?
 }
 
-fn run_emulation(rom_path: str, audio_output: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, RomError } {
+fn parse_u32(s: str) -> u32 {
+    let val: u32 = 0
+    for b in std.bytes.of_str(s) {
+        if b >= 48 && b <= 57 {
+            val = val * 10 + (b - 48).to_u32()
+        }
+    }
+    if val == 0 { 1 } else { val }
+}
+
+fn run_emulation(rom_path: str, audio_output: bool, frames: u32, debug: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, RomError } {
     let rom = Rom.load(rom_path)?
     let cpu = Cpu.new()
     let bus = Bus.new(move rom.bytes)
     cpu.reset(mut bus)
     if audio_output {
         bus.audio_enabled = true
-        bus.ym2612.write(0xb0, 0x07)
-        bus.ym2612.write(0xa0, 0x44)
-        bus.ym2612.write(0xa4, 0x22)
-        bus.ym2612.write(0x28, 0xf0)
     }
-    let start_frames = bus.vdp.frames
-    while bus.vdp.frames < start_frames + 1 {
+    let target_frames = bus.vdp.frames + frames.to_u64()
+    let last_logged: u64 = 0
+    while bus.vdp.frames < target_frames {
         let cycles = cpu.step(mut bus)
         bus.tick(cycles)
+        if debug && bus.vdp.frames != last_logged {
+            last_logged = bus.vdp.frames
+            if last_logged <= 10 || last_logged == 30 || last_logged == 60 || last_logged == 120 {
+                std.sys.Stdio.eprintln("F${last_logged} pc=0x${cpu.pc} sp=0x${cpu.a[7]} mask=${cpu.int_mask} addr_err=${cpu.address_errors} reg1=${bus.vdp.regs[1]}")
+            }
+        }
+    }
+    if debug {
+        let cram_nz: u32 = 0
+        for c in bus.vdp.cram {
+            if c != 0 { cram_nz += 1 }
+        }
+        let vram_nz: u32 = 0
+        for b in bus.vdp.vram {
+            if b != 0 { vram_nz += 1 }
+        }
+        std.sys.Stdio.eprintln("DEBUG pc=${cpu.pc} sr_mask=${cpu.int_mask} reg1=${bus.vdp.regs[1]} cram_nz=${cram_nz} vram_nz=${vram_nz} z80_pc=${bus.z80.pc} z80_halted=${bus.z80.halted} z80_cyc=${bus.z80.cycles} z102=${bus.z80_ram[0x102]} z0=${bus.z80_ram[0]} ${bus.z80_ram[1]} ${bus.z80_ram[2]} ${bus.z80_ram[3]} ${bus.z80_ram[4]} ${bus.z80_ram[5]} ${bus.z80_ram[6]} ${bus.z80_ram[7]} ${bus.z80_ram[8]} ${bus.z80_ram[9]} ${bus.z80_ram[10]} ${bus.z80_ram[11]}")
     }
     if audio_output {
         let header = WavHeader.new(bus.audio_buffer.len().to_u32() / 2)
@@ -60,6 +84,67 @@ fn run_interactive(rom_path: str, frames: u32) needs { std.sys.Fs, std.sys.Stdio
     }
 }
 
+fn run_stream(rom_path: str, with_audio: bool, debug: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong, std.Malformed, RomError } {
+    let rom = Rom.load(rom_path)?
+    let cpu = Cpu.new()
+    let bus = Bus.new(move rom.bytes)
+    cpu.reset(mut bus)
+    if with_audio {
+        bus.audio_enabled = true
+    }
+    let reader = std.io.StdinLineReader.new(.{})
+    while true {
+        let maybe_line = reader.next_line()?
+        let line = match maybe_line {
+            Some(l) => l
+            None => break
+        }
+        let mask: u32 = 0
+        for b in std.bytes.of_str(line) {
+            if b >= 48 && b <= 57 {
+                mask = mask * 10 + (b - 48).to_u32()
+            }
+        }
+        bus.joypad.set_p1(
+            (mask & 1) != 0,
+            (mask & 2) != 0,
+            (mask & 4) != 0,
+            (mask & 8) != 0,
+            (mask & 16) != 0,
+            (mask & 32) != 0,
+            (mask & 64) != 0,
+            (mask & 128) != 0
+        )
+        let start_frame = bus.vdp.frames
+        while bus.vdp.frames < start_frame + 1 {
+            let cycles = cpu.step(mut bus)
+            bus.tick(cycles)
+        }
+        if debug && (bus.vdp.frames % 60) == 0 {
+            std.sys.Stdio.eprintln("S_F${bus.vdp.frames} pc=${cpu.pc} mask=${cpu.int_mask} stopped=${cpu.stopped} z80_pc=${bus.z80.pc} reg1=${bus.vdp.regs[1]} p1_ctrl=${bus.joypad.p1_ctrl}")
+        }
+        let ppm = frame_ppm(bus.vdp)
+        std.sys.Stdio.write_out(ppm)?
+        if with_audio {
+            let nbytes: u32 = (bus.audio_buffer.len() * 2).to_u32()
+            let hdr: Vec<u8> = Vec.new()
+            hdr.push((nbytes & 0xff).to_u8())
+            hdr.push(((nbytes >> 8) & 0xff).to_u8())
+            hdr.push(((nbytes >> 16) & 0xff).to_u8())
+            hdr.push(((nbytes >> 24) & 0xff).to_u8())
+            let i: u64 = 0
+            while i < bus.audio_buffer.len() {
+                let sample = bus.audio_buffer[i]
+                hdr.push((sample & 0xff).to_u8())
+                hdr.push(((sample >> 8) & 0xff).to_u8())
+                i += 1
+            }
+            bus.audio_buffer.clear()
+            std.sys.Stdio.write_out(hdr)?
+        }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let args = std.os.args()
@@ -88,13 +173,44 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 usage()?
                 return 2
             }
-            let audio_out = args.len() > 2 && args[2] == "--audio"
-            let interactive = args.len() > 2 && args[2] == "--interactive"
-            if interactive {
-                run_interactive(args[1], 60)?
-            } else {
-                run_emulation(args[1], audio_out)?
+            let audio_out = false
+            let interactive = false
+            let debug = false
+            let frames: u32 = 1
+            let i: u64 = 2
+            while i < args.len() {
+                if args[i] == "--audio" {
+                    audio_out = true
+                } else if args[i] == "--interactive" {
+                    interactive = true
+                } else if args[i] == "--debug" {
+                    debug = true
+                } else if args[i] == "--frames" && i + 1 < args.len() {
+                    frames = parse_u32(args[i + 1])
+                    i += 1
+                }
+                i += 1
             }
+            if interactive {
+                run_interactive(args[1], if frames == 1 { 60 } else { frames })?
+            } else {
+                run_emulation(args[1], audio_out, frames, debug)?
+            }
+            return 0
+        } else if cmd == "stream" {
+            if args.len() < 2 {
+                usage()?
+                return 2
+            }
+            let with_audio = false
+            let s_debug = false
+            let j: u64 = 2
+            while j < args.len() {
+                if args[j] == "--audio" { with_audio = true }
+                else if args[j] == "--debug" { s_debug = true }
+                j += 1
+            }
+            run_stream(args[1], with_audio, s_debug)?
             return 0
         }
         usage()?

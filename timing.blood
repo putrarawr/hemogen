@@ -35,7 +35,7 @@ pub fn TimingController.add_vdp_cycles(mut tc: TimingController, cycles: u32) {
 }
 
 pub fn TimingController.sample_ready(tc: TimingController) -> bool {
-    tc.master_cycles >= (tc.sample_buffer_index.to_u64() * CYCLE_PER_SAMPLE.to_u64())
+    tc.master_cycles >= ((tc.sample_buffer_index.to_u64() + 1) * CYCLE_PER_SAMPLE.to_u64())
 }
 
 pub fn TimingController.next_sample(mut tc: TimingController) {

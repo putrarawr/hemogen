@@ -1,16 +1,23 @@
 # Hemogen
 
-A **Blood version of [genesis](https://github.com/mohrt/genesis)** — a Sega Genesis / Mega Drive emulator — rewritten in [Blood](https://blood-lang.org), a modern systems language. The 68000 CPU and VDP are ported from the original TypeScript implementation.
+A lightweight **Sega Genesis / Mega Drive emulator** written in [Blood](https://blood-lang.org), with an interactive SDL2 frontend for real-time gameplay, fullscreen display, and live audio.
 
 [![Built with Blood](https://img.shields.io/badge/built%20with-Blood%200.0.26-blue)](https://blood-lang.org)
+[![Tests](https://img.shields.io/badge/tests-70%2F70%20passing-brightgreen)](#testing)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](#license)
+
+---
 
 ## Features
 
-- **68000 CPU** — Full instruction set interpreter, 122/124 Tom Harte SingleStepTests pass (3 disputed)
-- **VDP video chip** — NTSC H32/H40 modes, plane A/B, sprite rendering, shadow/highlight effects
-- **Sound** — Joypad controller (P1/P2) support via I/O ports
-- **PPM output** — Frame-perfect rendering to PPM P6 binary format
-- **Headless** — No GUI, designed for CI/testing and batch processing
+- **Motorola 68000 CPU** — Full instruction set interpreter (122/124 Tom Harte SingleStepTests passing)
+- **Z80 Sound Coprocessor** — Practical Z80 instruction set (`IX`/`IY`, `ED`, `CB`, VBlank `0x0038` IRQ, bank switching) capable of running SGDK XGM and commercial sound drivers
+- **VDP Video Chip** — NTSC H32/H40 modes, Plane A/B, Window, Sprites, H/V-Scroll, DMA (68k/fill/copy), Shadow/Highlight, scanline-accurate HBlank/VBlank timing
+- **Audio Synthesis** — YM2612 FM synthesizer (with Timer A/B) + SN76489 PSG, 44.1 kHz 16-bit stereo output
+- **Memory & Cartridges** — ROMs up to 16 MB, SSF2 bank mapper (`0xA130F3–0xA130FF`), SRAM (`0xA130F1`), Z80 BUSREQ/RESET (`0xA11100`/`0xA11200`)
+- **Interactive SDL2 Frontend (`play.py`)** — 60 fps hardware-scaled video, fullscreen toggle, real-time audio, `.zip` ROM auto-extraction, keyboard-to-joypad controls
+
+---
 
 ## Build
 
@@ -20,93 +27,95 @@ Requires [Blood 0.0.26](https://blood-lang.org/install):
 blood build --release
 ```
 
-Binary: `./hemogen`
+Binary output: `./hemogen`
 
-## Usage
+---
 
-### Run emulator with graphics (1 frame)
+## Quick Start (Play Games)
+
+Run any `.bin`, `.md`, `.gen`, or `.zip` Genesis ROM with the interactive SDL2 frontend (requires Python 3 and `libSDL2-2.0.so.0`, with automatic Tkinter fallback):
 
 ```bash
-./hemogen run <rom.bin> > frame.ppm
+# Windowed mode (with real-time audio)
+python3 play.py /path/to/game.bin
+
+# Start directly in fullscreen
+python3 play.py /path/to/game.zip --fullscreen
+
+# Disable audio
+python3 play.py /path/to/game.bin --no-audio
 ```
 
-### Run emulator with audio (WAV output)
+### Controls
+
+| Action | Keys |
+|---|---|
+| **D-Pad** | Arrow keys or `W` `A` `S` `D` |
+| **A / B / C** | `Z` / `X` / `C` (or `J` / `K` / `L`) |
+| **Start** | `Enter` or `Space` |
+| **Fullscreen** | `F11` or `Alt+Enter` |
+| **Pause** | `P` |
+| **Mute Audio** | `M` |
+| **Quit** | `Esc` |
+
+---
+
+## Headless CLI Usage
 
 ```bash
-./hemogen run <rom.bin> --audio > game.wav
-```
+# Render frame N to a PPM image
+./hemogen run <rom.bin> --frames 300 > frame300.ppm
 
-### Run CPU tests
+# Export N frames of audio to WAV (44.1kHz 16-bit stereo)
+./hemogen run <rom.bin> --frames 300 --audio > game.wav
 
-```bash
+# Print CPU/VDP/Z80 debug state while running
+./hemogen run <rom.bin> --frames 300 --debug > frame300.ppm
+
+# Run Tom Harte 68000 single-step CPU tests
 ./hemogen cputest <test.json>
 ```
 
-Output: `passed X, failed Y, wrong time Z, address errors A, disputed B`
+---
 
 ## Architecture
 
-- **rom.blood** — ROM loader, validates ≤4MB
-- **vdp.blood** — Video display processor, rendering pipeline
-- **bus.blood** — 24-bit memory map (ROM/RAM/VDP/I/O)
-- **m68k.blood** — Motorola 68000 CPU interpreter
-- **joypad.blood** — Controller input (P1/P2)
-- **frame.blood** — PPM frame encoder, CRC32 hash
-- **main.blood** — CLI entry points
-- **cputest.blood** — Tom Harte test runner
+| File | Responsibility |
+|---|---|
+| `m68k.blood` | Motorola 68000 CPU interpreter |
+| `z80.blood` | Z80 coprocessor interpreter (`IX`/`IY`, `ED`, `CB`, VBlank IRQ) |
+| `vdp.blood` | Video Display Processor & scanline renderer |
+| `bus.blood` | 24-bit memory map, DMA, HBlank/VBlank & Z80 bus integration |
+| `ym2612.blood` | YM2612 FM synthesizer & Timer A/B |
+| `psg.blood` | SN76489 PSG sound generator |
+| `joypad.blood` | 3-button Genesis controller (`TH` multiplexer & `0xA10003`/`0xA10009`) |
+| `rom.blood` | ROM loader (up to 16 MB) |
+| `frame.blood` | PPM P6 frame encoder & CRC32 |
+| `audio.blood` / `mixer.blood` | WAV encoder & audio mixing |
+| `timing.blood` / `region.blood` | Cycle timing & NTSC/PAL configs |
+| `main.blood` | CLI (`run`, `stream`, `cputest`) |
+| `play.py` | Interactive SDL2 / Tkinter frontend with `.zip` & fullscreen support |
 
-## Status
-
-**v1 (Complete)** ✅
-- 68000 CPU (122/124 Tom Harte tests)
-- VDP graphics rendering
-- Joypad input
-- PPM output
-
-**v1.1 (Complete)** ✅
-- Joypad controller (P1/P2)
-
-**v2 (Complete)** ✅
-- Z80 coprocessor skeleton
-- YM2612 FM synth (real synthesis)
-- PSG sound generator (real synthesis)
-- Audio mixer
-- WAV encoder (44.1kHz 16-bit stereo)
-
-**v3 (Complete)** ✅
-- Real YM2612/PSG audio output
-- Bus audio sampling & accumulation
-- CLI `--audio` flag for WAV export
-- Integration tests
-- Timing controller
-- Region support (NTSC/PAL)
-
-**v3+ (Planned)**
-- Full Z80 instruction set
-- Cycle-accurate timing
-- Save state system
-- Debugger UI
+---
 
 ## Testing
-
-Run all unit tests:
 
 ```bash
 blood test
 ```
 
-Currently: 38 tests pass (CPU, VDP, bus, joypad, frame)
+Currently **70/70 tests pass** (68000, VDP, Bus, Joypad, Z80, YM2612, PSG, Timing, Region, Frame, Integration).
+
+---
 
 ## References
 
-- Motorola 68000 reference implementation: [mohrt/genesis](https://github.com/mohrt/genesis)
-- Tom Harte SingleStepTests: [680x0 tests](https://github.com/SingleStepTests/680x0)
-- Sega Genesis technical specs: [Genesis Developer Wiki](https://wiki.megadrive.org)
+- Original TypeScript reference: [mohrt/genesis](https://github.com/mohrt/genesis)
+- CPU test suite: [SingleStepTests/680x0](https://github.com/SingleStepTests/680x0)
+- Hardware documentation: [Genesis Developer Wiki](https://wiki.megadrive.org)
+
+---
 
 ## License
 
-MIT
-
-## Author
-
-putrarawr ([@putrarawr18](https://github.com/putrarawr18))
+MIT — [@putrarawr18](https://github.com/putrarawr18)

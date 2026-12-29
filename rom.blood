@@ -6,7 +6,7 @@ pub enum RomError {
     TooLarge { size: u64 }
 }
 
-pub const ROM_MAX: u64 = 4 * 1024 * 1024
+pub const ROM_MAX: u64 = 16 * 1024 * 1024
 
 pub struct Rom {
     pub bytes: Vec<u8>

@@ -357,6 +357,7 @@ fn Vdp.dma_length(v: Vdp) -> u32 {
 }
 
 fn Vdp.finish_dma(mut v: Vdp) {
+    v.needs_dma = false
     v.regs[19] = 0
     v.regs[20] = 0
     v.code &= 0xdf
@@ -468,7 +469,7 @@ fn Vdp.render_plane_into(mut v: Vdp, plane: u16, line: u16, y: u16, start_x: u16
     let scroll_x = v.h_scroll(plane, line).to_u64()
     let x: u64 = start_x.to_u64()
     while x < end_x.to_u64() {
-        let px = (x + width_mask + 1 - scroll_x) & width_mask
+        let px = (x + width_mask + 1 - (scroll_x & width_mask)) & width_mask
         let vs = v.v_scroll(plane, (x >> 4).to_u16()).to_u64()
         let py = (y.to_u64() + vs) & height_mask
         let entry_at = (base + (((py >> 3) * cells_w + (px >> 3)) << 1)) & 0xffff

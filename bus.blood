@@ -11,6 +11,13 @@ pub struct Bus {
     pub bank: Vec<u8>
     pub joypad: Joypad
     pub z80: Z80
+    pub z80_ram: Vec<u8>
+    pub z80_bus_req: bool
+    pub z80_reset: bool
+    pub z80_cycles_budget: i32
+    pub sram: Vec<u8>
+    pub sram_enabled: bool
+    pub rom_banks: Vec<u32>
     pub ym2612: YM2612
     pub psg: PSG
     pub audio_buffer: Vec<i16>
@@ -26,6 +33,10 @@ pub struct Bus {
 pub fn Bus.new(move rom: Vec<u8>) -> Bus {
     let io: Vec<u8> = Vec.filled(32u64, 0u8)
     io[1] = 0x80
+    let rom_banks: Vec<u32> = Vec.new()
+    for i in 0..8u32 {
+        rom_banks.push(i)
+    }
     Bus {
         rom
         ram: Vec.filled(65536u64, 0u8)
@@ -34,6 +45,13 @@ pub fn Bus.new(move rom: Vec<u8>) -> Bus {
         bank: Vec.filled(32u64, 0u8)
         joypad: Joypad.new()
         z80: Z80.new()
+        z80_ram: Vec.filled(8192u64, 0u8)
+        z80_bus_req: false
+        z80_reset: true
+        z80_cycles_budget: 0
+        sram: Vec.filled(65536u64, 0u8)
+        sram_enabled: false
+        rom_banks
         ym2612: YM2612.new()
         psg: PSG.new()
         audio_buffer: Vec.new()
@@ -96,19 +114,37 @@ pub fn Bus.read_u8(mut b: Bus, addr: u32) -> u8 {
         return b.flat_read(a)
     }
     if a < 0x400000 {
+        if a >= 0x200000 && b.sram_enabled {
+            return b.sram[((a - 0x200000) & 0xffff).to_u64()]
+        }
         if b.rom.len() == 0 {
             return 0xff
         }
+        let bank_idx = (a >> 19).to_u64()
+        let rom_off = (b.rom_banks[bank_idx] << 19) | (a & 0x7ffff)
+        b.rom[rom_off.to_u64() % b.rom.len()]
+    } else if a < 0x800000 && b.rom.len() > 0x400000 {
         b.rom[a.to_u64() % b.rom.len()]
     } else if a >= 0xa00000 && a < 0xa10000 {
-        0
+        let zaddr = a & 0x7fff
+        if zaddr < 0x4000 {
+            b.z80_ram[(zaddr & 0x1fff).to_u64()]
+        } else if zaddr >= 0x4000 && zaddr < 0x4004 {
+            b.ym2612.read((zaddr & 3).to_u8())
+        } else {
+            0xff
+        }
     } else if a >= 0xa10000 && a < 0xa10020 {
         let off = (a - 0xa10000).to_u64()
-        if off == 3 || off == 5 || off == 4 || off == 6 {
+        if off == 3 || off == 5 || off == 4 || off == 6 || off == 9 || off == 11 {
             b.joypad.read(a)
         } else {
             b.io[off]
         }
+    } else if a == 0xa11100 {
+        if b.z80_bus_req && !b.z80_reset { 0x00 } else { 0x01 }
+    } else if a == 0xa11101 || a == 0xa11200 || a == 0xa11201 {
+        0x00
     } else if a >= 0xa13000 && a < 0xa13020 {
         b.bank[(a - 0xa13000).to_u64()]
     } else if a >= 0xc00000 && a < 0xc00020 {
@@ -132,19 +168,47 @@ pub fn Bus.write_u8(mut b: Bus, addr: u32, value: u8) {
         return
     }
     if a < 0x400000 {
+        if a >= 0x200000 && b.sram_enabled {
+            b.sram[((a - 0x200000) & 0xffff).to_u64()] = value
+        }
         return
     } else if a >= 0xa00000 && a < 0xa10000 {
+        let zaddr = a & 0x7fff
+        if zaddr < 0x4000 {
+            b.z80_ram[(zaddr & 0x1fff).to_u64()] = value
+        } else if zaddr >= 0x4000 && zaddr < 0x4004 {
+            b.ym2612.write_port((zaddr & 3).to_u8(), value)
+        }
         return
     } else if a >= 0xa10000 && a < 0xa10020 {
         let off = (a - 0xa10000).to_u64()
-        if off == 4 || off == 6 {
+        if off == 3 || off == 5 || off == 4 || off == 6 || off == 9 || off == 11 {
             b.joypad.write(a, value)
         } else {
             b.io[off] = value
         }
+    } else if a == 0xa11100 {
+        b.z80_bus_req = (value & 1) != 0
+    } else if a == 0xa11200 {
+        let was_reset = b.z80_reset
+        b.z80_reset = (value & 1) == 0
+        if was_reset && !b.z80_reset {
+            b.z80.reset()
+        }
+    } else if a == 0xa130f1 {
+        b.sram_enabled = (value & 1) != 0
+    } else if a >= 0xa130f3 && a <= 0xa130ff && (a & 1) == 1 {
+        let bank_idx = ((a - 0xa130f1) >> 1).to_u64()
+        if bank_idx >= 1 && bank_idx < 8 {
+            b.rom_banks[bank_idx] = (value & 0x3f).to_u32()
+        }
     } else if a >= 0xa13000 && a < 0xa13020 {
         b.bank[(a - 0xa13000).to_u64()] = value
     } else if a >= 0xc00000 && a < 0xc00020 {
+        let off = a & 0x1f
+        if off == 0x11 || off == 0x13 || off == 0x15 || off == 0x17 {
+            b.psg.write_byte(value)
+        }
         return
     } else if a >= 0xe00000 {
         b.ram[(a & 0xffff).to_u64()] = value
@@ -225,11 +289,31 @@ pub fn Bus.tick(mut b: Bus, cycles: u32) {
     b.cycles += cycles.to_u64()
     b.line_cycle += cycles
     b.vdp.line_cycle = b.line_cycle
+    if b.line_cycle >= 360 && !b.vdp.in_hblank {
+        b.vdp.start_hblank()
+    }
     while b.line_cycle >= BUS_CYCLES_PER_LINE {
         b.line_cycle -= BUS_CYCLES_PER_LINE
         b.vdp.line_cycle = b.line_cycle
-        b.vdp.start_hblank()
-        let _ = b.vdp.start_line()
+        if !b.vdp.in_hblank {
+            b.vdp.start_hblank()
+        }
+        let vblank = b.vdp.start_line()
+        if vblank && !b.z80_reset && !b.z80_bus_req {
+            let z = b.z80.clone()
+            z.interrupt(mut b)
+            b.z80 = z
+        }
+    }
+    b.ym2612.tick(cycles)
+    if !b.z80_reset && !b.z80_bus_req {
+        b.z80_cycles_budget += (cycles / 2).to_i32()
+        while b.z80_cycles_budget > 0 {
+            let z = b.z80.clone()
+            let used = z.step(mut b)
+            b.z80 = z
+            b.z80_cycles_budget -= used.to_i32()
+        }
     }
     if b.audio_enabled {
         b.audio_accum += cycles

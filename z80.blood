@@ -9,44 +9,209 @@ pub struct Z80 {
     pub h: u8
     pub l: u8
     pub f: u8
+    pub a2: u8
+    pub b2: u8
+    pub c2: u8
+    pub d2: u8
+    pub e2: u8
+    pub h2: u8
+    pub l2: u8
+    pub f2: u8
     pub pc: u16
     pub sp: u16
+    pub ix: u16
+    pub iy: u16
+    pub i: u8
+    pub r: u8
+    pub im: u8
+    pub halted: bool
+    pub iff1: bool
+    pub bank: u32
+    pub bank_bit: u8
     pub cycles: u64
-    pub ym2612: YM2612
 }
 
 pub fn Z80.new() -> Z80 {
     Z80 {
-        a: 0
-        b: 0
-        c: 0
-        d: 0
-        e: 0
-        h: 0
-        l: 0
-        f: 0
-        pc: 0
-        sp: 0
-        cycles: 0
-        ym2612: YM2612.new()
+        a: 0, b: 0, c: 0, d: 0, e: 0, h: 0, l: 0, f: 0,
+        a2: 0, b2: 0, c2: 0, d2: 0, e2: 0, h2: 0, l2: 0, f2: 0,
+        pc: 0, sp: 0, ix: 0, iy: 0, i: 0, r: 0, im: 0,
+        halted: false, iff1: false,
+        bank: 0, bank_bit: 0, cycles: 0
     }
 }
 
 pub fn Z80.reset(mut z: Z80) {
     z.pc = 0
     z.sp = 0
-    z.cycles = 0
+    z.ix = 0
+    z.iy = 0
+    z.i = 0
+    z.r = 0
+    z.im = 0
     z.f = 0
+    z.halted = false
+    z.iff1 = false
+    z.bank = 0
+    z.bank_bit = 0
+    z.cycles = 0
+}
+
+fn z80_read(mut b: Bus, addr: u16) -> u8 {
+    if addr < 0x4000 {
+        b.z80_ram[(addr & 0x1fff).to_u64()]
+    } else if addr >= 0x4000 && addr < 0x6000 {
+        b.ym2612.read((addr & 3).to_u8())
+    } else if addr >= 0x8000 {
+        if b.rom.len() == 0 {
+            return 0xff
+        }
+        let rom_addr = ((b.z80.bank << 15) | (addr & 0x7fff).to_u32()).to_u64()
+        b.rom[rom_addr % b.rom.len()]
+    } else {
+        0xff
+    }
+}
+
+fn z80_write(mut b: Bus, addr: u16, val: u8) {
+    if addr < 0x4000 {
+        b.z80_ram[(addr & 0x1fff).to_u64()] = val
+    } else if addr >= 0x4000 && addr < 0x6000 {
+        b.ym2612.write_port((addr & 3).to_u8(), val)
+    } else if addr == 0x6000 {
+        b.z80.bank = (b.z80.bank >> 1) | (((val & 1).to_u32()) << 8)
+    } else if addr == 0x7f11 {
+        b.psg.write_byte(val)
+    }
 }
 
 pub fn Z80.fetch(mut z: Z80, mut bus: Bus) -> u8 {
-    let addr = z.pc.to_u32()
+    let addr = z.pc
     z.pc = z.pc.wrapping_add(1)
     z.cycles += 4
-    bus.read_u8(0xa00000 | addr)
+    z80_read(mut bus, addr)
+}
+
+fn Z80.fetch16(mut z: Z80, mut bus: Bus) -> u16 {
+    let lo = z.fetch(mut bus).to_u16()
+    let hi = z.fetch(mut bus).to_u16()
+    (hi << 8) | lo
+}
+
+fn Z80.get_reg(z: Z80, mut bus: Bus, r: u8) -> u8 {
+    if r == 0 { z.b }
+    else if r == 1 { z.c }
+    else if r == 2 { z.d }
+    else if r == 3 { z.e }
+    else if r == 4 { z.h }
+    else if r == 5 { z.l }
+    else if r == 6 { z80_read(mut bus, (z.h.to_u16() << 8) | z.l.to_u16()) }
+    else { z.a }
+}
+
+fn Z80.set_reg(mut z: Z80, mut bus: Bus, r: u8, val: u8) {
+    if r == 0 { z.b = val }
+    else if r == 1 { z.c = val }
+    else if r == 2 { z.d = val }
+    else if r == 3 { z.e = val }
+    else if r == 4 { z.h = val }
+    else if r == 5 { z.l = val }
+    else if r == 6 { z80_write(mut bus, (z.h.to_u16() << 8) | z.l.to_u16(), val) }
+    else { z.a = val }
+}
+
+fn Z80.set_zf_sf(mut z: Z80, val: u8) {
+    let f: u8 = z.f & 0x3f
+    if val == 0 { f |= 0x40 }
+    if (val & 0x80) != 0 { f |= 0x80 }
+    z.f = f
+}
+
+fn Z80.push16(mut z: Z80, mut bus: Bus, val: u16) {
+    z.sp = z.sp.wrapping_sub(1)
+    z80_write(mut bus, z.sp, (val >> 8).to_u8())
+    z.sp = z.sp.wrapping_sub(1)
+    z80_write(mut bus, z.sp, (val & 0xff).to_u8())
+}
+
+fn Z80.pop16(mut z: Z80, mut bus: Bus) -> u16 {
+    let lo = z80_read(mut bus, z.sp).to_u16()
+    z.sp = z.sp.wrapping_add(1)
+    let hi = z80_read(mut bus, z.sp).to_u16()
+    z.sp = z.sp.wrapping_add(1)
+    (hi << 8) | lo
+}
+
+fn Z80.cond(z: Z80, cc: u8) -> bool {
+    if cc == 0 { (z.f & 0x40) == 0 }
+    else if cc == 1 { (z.f & 0x40) != 0 }
+    else if cc == 2 { (z.f & 0x01) == 0 }
+    else if cc == 3 { (z.f & 0x01) != 0 }
+    else if cc == 4 { (z.f & 0x04) == 0 }
+    else if cc == 5 { (z.f & 0x04) != 0 }
+    else if cc == 6 { (z.f & 0x80) == 0 }
+    else { (z.f & 0x80) != 0 }
+}
+
+fn Z80.alu(mut z: Z80, op: u8, val: u8) {
+    let a = z.a.to_u16()
+    let v = val.to_u16()
+    let c: u16 = if (z.f & 1) != 0 { 1 } else { 0 }
+    if op == 0 {
+        let res = a + v
+        z.a = (res & 0xff).to_u8()
+        z.f = if res > 0xff { 1 } else { 0 }
+        z.set_zf_sf(z.a)
+    } else if op == 1 {
+        let res = a + v + c
+        z.a = (res & 0xff).to_u8()
+        z.f = if res > 0xff { 1 } else { 0 }
+        z.set_zf_sf(z.a)
+    } else if op == 2 {
+        let res = a.wrapping_sub(v)
+        z.a = (res & 0xff).to_u8()
+        z.f = 0x02 | (if a < v { 1 } else { 0 })
+        z.set_zf_sf(z.a)
+    } else if op == 3 {
+        let res = a.wrapping_sub(v + c)
+        z.a = (res & 0xff).to_u8()
+        z.f = 0x02 | (if a < v + c { 1 } else { 0 })
+        z.set_zf_sf(z.a)
+    } else if op == 4 {
+        z.a = z.a & val
+        z.f = 0x10
+        z.set_zf_sf(z.a)
+    } else if op == 5 {
+        z.a = z.a ^ val
+        z.f = 0
+        z.set_zf_sf(z.a)
+    } else if op == 6 {
+        z.a = z.a | val
+        z.f = 0
+        z.set_zf_sf(z.a)
+    } else {
+        z.f = 0x02 | (if a < v { 1 } else { 0 })
+        let res = (a.wrapping_sub(v) & 0xff).to_u8()
+        z.set_zf_sf(res)
+    }
+}
+
+pub fn Z80.interrupt(mut z: Z80, mut bus: Bus) {
+    if !z.iff1 {
+        return
+    }
+    z.halted = false
+    z.iff1 = false
+    z.push16(mut bus, z.pc)
+    z.pc = 0x0038
+    z.cycles += 13
 }
 
 pub fn Z80.step(mut z: Z80, mut bus: Bus) -> u32 {
+    if z.halted {
+        z.cycles += 4
+        return 4
+    }
     let start = z.cycles
     let op = z.fetch(mut bus)
     z.execute(mut bus, op)
@@ -57,11 +222,431 @@ fn Z80.execute(mut z: Z80, mut bus: Bus, op: u8) {
     if op == 0x00 {
         z.cycles += 4
     } else if op == 0x76 {
+        z.halted = true
         z.cycles += 4
+    } else if op == 0xf3 {
+        z.iff1 = false
+    } else if op == 0xfb {
+        z.iff1 = true
     } else if op >= 0x40 && op < 0x80 {
-        z.cycles += 4
+        let dst = (op >> 3) & 7
+        let src = op & 7
+        let val = z.get_reg(mut bus, src)
+        z.set_reg(mut bus, dst, val)
     } else if op >= 0x80 && op < 0xc0 {
+        let alu_op = (op >> 3) & 7
+        let src = op & 7
+        let val = z.get_reg(mut bus, src)
+        z.alu(alu_op, val)
+    } else if (op & 0xc7) == 0x06 {
+        let dst = (op >> 3) & 7
+        let val = z.fetch(mut bus)
+        z.set_reg(mut bus, dst, val)
+    } else if (op & 0xc7) == 0x04 {
+        let r = (op >> 3) & 7
+        let val = z.get_reg(mut bus, r).wrapping_add(1)
+        z.set_reg(mut bus, r, val)
+        let c = z.f & 1
+        z.f = c
+        z.set_zf_sf(val)
+    } else if (op & 0xc7) == 0x05 {
+        let r = (op >> 3) & 7
+        let val = z.get_reg(mut bus, r).wrapping_sub(1)
+        z.set_reg(mut bus, r, val)
+        let c = z.f & 1
+        z.f = 0x02 | c
+        z.set_zf_sf(val)
+    } else if op == 0x01 {
+        let v = z.fetch16(mut bus)
+        z.b = (v >> 8).to_u8()
+        z.c = (v & 0xff).to_u8()
+    } else if op == 0x11 {
+        let v = z.fetch16(mut bus)
+        z.d = (v >> 8).to_u8()
+        z.e = (v & 0xff).to_u8()
+    } else if op == 0x21 {
+        let v = z.fetch16(mut bus)
+        z.h = (v >> 8).to_u8()
+        z.l = (v & 0xff).to_u8()
+    } else if op == 0x31 {
+        z.sp = z.fetch16(mut bus)
+    } else if op == 0x02 {
+        z80_write(mut bus, (z.b.to_u16() << 8) | z.c.to_u16(), z.a)
+    } else if op == 0x12 {
+        z80_write(mut bus, (z.d.to_u16() << 8) | z.e.to_u16(), z.a)
+    } else if op == 0x32 {
+        let addr = z.fetch16(mut bus)
+        z80_write(mut bus, addr, z.a)
+    } else if op == 0x0a {
+        z.a = z80_read(mut bus, (z.b.to_u16() << 8) | z.c.to_u16())
+    } else if op == 0x1a {
+        z.a = z80_read(mut bus, (z.d.to_u16() << 8) | z.e.to_u16())
+    } else if op == 0x3a {
+        let addr = z.fetch16(mut bus)
+        z.a = z80_read(mut bus, addr)
+    } else if op == 0xc3 {
+        z.pc = z.fetch16(mut bus)
+    } else if (op & 0xc7) == 0xc2 {
+        let addr = z.fetch16(mut bus)
+        if z.cond((op >> 3) & 7) { z.pc = addr }
+    } else if op == 0x18 {
+        let rel = z.fetch(mut bus).to_i8().to_i16()
+        z.pc = (z.pc.to_i32() + rel.to_i32()).to_u16()
+    } else if op == 0x10 {
+        let rel = z.fetch(mut bus).to_i8().to_i16()
+        z.b = z.b.wrapping_sub(1)
+        if z.b != 0 {
+            z.pc = (z.pc.to_i32() + rel.to_i32()).to_u16()
+        }
+    } else if op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 {
+        let rel = z.fetch(mut bus).to_i8().to_i16()
+        let cc = (op >> 3) & 3
+        if z.cond(cc) {
+            z.pc = (z.pc.to_i32() + rel.to_i32()).to_u16()
+        }
+    } else if op == 0xcd {
+        let addr = z.fetch16(mut bus)
+        z.push16(mut bus, z.pc)
+        z.pc = addr
+    } else if op == 0xc9 {
+        z.pc = z.pop16(mut bus)
+    } else if (op & 0xc7) == 0xc0 {
+        if z.cond((op >> 3) & 7) { z.pc = z.pop16(mut bus) }
+    } else if op == 0xc5 {
+        z.push16(mut bus, (z.b.to_u16() << 8) | z.c.to_u16())
+    } else if op == 0xd5 {
+        z.push16(mut bus, (z.d.to_u16() << 8) | z.e.to_u16())
+    } else if op == 0xe5 {
+        z.push16(mut bus, (z.h.to_u16() << 8) | z.l.to_u16())
+    } else if op == 0xf5 {
+        z.push16(mut bus, (z.a.to_u16() << 8) | z.f.to_u16())
+    } else if op == 0xc1 {
+        let v = z.pop16(mut bus)
+        z.b = (v >> 8).to_u8()
+        z.c = (v & 0xff).to_u8()
+    } else if op == 0xd1 {
+        let v = z.pop16(mut bus)
+        z.d = (v >> 8).to_u8()
+        z.e = (v & 0xff).to_u8()
+    } else if op == 0xe1 {
+        let v = z.pop16(mut bus)
+        z.h = (v >> 8).to_u8()
+        z.l = (v & 0xff).to_u8()
+    } else if op == 0xf1 {
+        let v = z.pop16(mut bus)
+        z.a = (v >> 8).to_u8()
+        z.f = (v & 0xff).to_u8()
+    } else if op == 0xeb {
+        let td = z.d
+        let te = z.e
+        z.d = z.h
+        z.e = z.l
+        z.h = td
+        z.l = te
+    } else if op == 0xd9 {
+        let tb = z.b; let tc = z.c; let td = z.d; let te = z.e; let th = z.h; let tl = z.l
+        z.b = z.b2; z.c = z.c2; z.d = z.d2; z.e = z.e2; z.h = z.h2; z.l = z.l2
+        z.b2 = tb; z.c2 = tc; z.d2 = td; z.e2 = te; z.h2 = th; z.l2 = tl
+    } else if op == 0x08 {
+        let ta = z.a; let tf = z.f
+        z.a = z.a2; z.f = z.f2
+        z.a2 = ta; z.f2 = tf
+    } else if op == 0x03 {
+        let v = ((z.b.to_u16() << 8) | z.c.to_u16()).wrapping_add(1)
+        z.b = (v >> 8).to_u8(); z.c = (v & 0xff).to_u8()
+    } else if op == 0x13 {
+        let v = ((z.d.to_u16() << 8) | z.e.to_u16()).wrapping_add(1)
+        z.d = (v >> 8).to_u8(); z.e = (v & 0xff).to_u8()
+    } else if op == 0x23 {
+        let v = ((z.h.to_u16() << 8) | z.l.to_u16()).wrapping_add(1)
+        z.h = (v >> 8).to_u8(); z.l = (v & 0xff).to_u8()
+    } else if op == 0x33 {
+        z.sp = z.sp.wrapping_add(1)
+    } else if op == 0x0b {
+        let v = ((z.b.to_u16() << 8) | z.c.to_u16()).wrapping_sub(1)
+        z.b = (v >> 8).to_u8(); z.c = (v & 0xff).to_u8()
+    } else if op == 0x1b {
+        let v = ((z.d.to_u16() << 8) | z.e.to_u16()).wrapping_sub(1)
+        z.d = (v >> 8).to_u8(); z.e = (v & 0xff).to_u8()
+    } else if op == 0x2b {
+        let v = ((z.h.to_u16() << 8) | z.l.to_u16()).wrapping_sub(1)
+        z.h = (v >> 8).to_u8(); z.l = (v & 0xff).to_u8()
+    } else if op == 0x3b {
+        z.sp = z.sp.wrapping_sub(1)
+    } else if op == 0x09 || op == 0x19 || op == 0x29 || op == 0x39 {
+        let hl = (z.h.to_u16() << 8) | z.l.to_u16()
+        let rhs: u16 = if op == 0x09 { (z.b.to_u16() << 8) | z.c.to_u16() }
+            else if op == 0x19 { (z.d.to_u16() << 8) | z.e.to_u16() }
+            else if op == 0x29 { hl }
+            else { z.sp }
+        let sum = hl.to_u32() + rhs.to_u32()
+        z.h = ((sum >> 8) & 0xff).to_u8()
+        z.l = (sum & 0xff).to_u8()
+        z.f = (z.f & 0xc4) | (if sum > 0xffff { 1 } else { 0 })
+    } else if op == 0x22 {
+        let addr = z.fetch16(mut bus)
+        z80_write(mut bus, addr, z.l)
+        z80_write(mut bus, addr.wrapping_add(1), z.h)
+    } else if op == 0x2a {
+        let addr = z.fetch16(mut bus)
+        z.l = z80_read(mut bus, addr)
+        z.h = z80_read(mut bus, addr.wrapping_add(1))
+    } else if op == 0x07 {
+        let c = (z.a >> 7) & 1
+        z.a = (z.a << 1) | c
+        z.f = (z.f & 0xc4) | c
+    } else if op == 0x0f {
+        let c = z.a & 1
+        z.a = (z.a >> 1) | (c << 7)
+        z.f = (z.f & 0xc4) | c
+    } else if op == 0x17 {
+        let c = (z.a >> 7) & 1
+        z.a = (z.a << 1) | (z.f & 1)
+        z.f = (z.f & 0xc4) | c
+    } else if op == 0x1f {
+        let c = z.a & 1
+        z.a = (z.a >> 1) | ((z.f & 1) << 7)
+        z.f = (z.f & 0xc4) | c
+    } else if op == 0x2f {
+        z.a = z.a ^ 0xff
+        z.f = z.f | 0x12
+    } else if op == 0x37 {
+        z.f = (z.f & 0xc4) | 1
+    } else if op == 0x3f {
+        let c = z.f & 1
+        z.f = (z.f & 0xc4) | (if c == 0 { 1 } else { 0 })
+    } else if op == 0xe9 {
+        z.pc = (z.h.to_u16() << 8) | z.l.to_u16()
+    } else if (op & 0xc7) == 0xc7 {
+        z.push16(mut bus, z.pc)
+        z.pc = (op & 0x38).to_u16()
+    } else if (op & 0xc7) == 0xc6 {
+        let val = z.fetch(mut bus)
+        z.alu((op >> 3) & 7, val)
+    } else if op == 0xcb {
+        let sub = z.fetch(mut bus)
+        let r = sub & 7
+        let val = z.get_reg(mut bus, r)
+        let bit = (sub >> 3) & 7
+        if sub < 0x40 {
+            let res: u8 = if bit == 0 { (val << 1) | (val >> 7) }
+                else if bit == 1 { (val >> 1) | (val << 7) }
+                else if bit == 2 { (val << 1) | (z.f & 1) }
+                else if bit == 3 { (val >> 1) | ((z.f & 1) << 7) }
+                else if bit == 4 { val << 1 }
+                else if bit == 5 { (val >> 1) | (val & 0x80) }
+                else if bit == 6 { (val << 4) | (val >> 4) }
+                else { val >> 1 }
+            let carry: u8 = if (bit & 1) == 0 { (val >> 7) & 1 } else { val & 1 }
+            z.set_reg(mut bus, r, res)
+            z.f = carry
+            z.set_zf_sf(res)
+        } else if sub < 0x80 {
+            let is_zero = (val & (1u8 << bit)) == 0
+            z.f = (z.f & 1) | 0x10 | (if is_zero { 0x40 } else { 0 })
+        } else if sub < 0xc0 {
+            z.set_reg(mut bus, r, val & (0xff ^ (1u8 << bit)))
+        } else {
+            z.set_reg(mut bus, r, val | (1u8 << bit))
+        }
+    } else if op == 0xdd {
+        z.execute_idx(mut bus, true)
+    } else if op == 0xfd {
+        z.execute_idx(mut bus, false)
+    } else if op == 0xed {
+        z.execute_ed(mut bus)
+    } else {
         z.cycles += 4
+    }
+}
+
+fn Z80.get_idx(z: Z80, is_ix: bool) -> u16 {
+    if is_ix { z.ix } else { z.iy }
+}
+
+fn Z80.set_idx(mut z: Z80, is_ix: bool, val: u16) {
+    if is_ix { z.ix = val } else { z.iy = val }
+}
+
+fn Z80.execute_idx(mut z: Z80, mut bus: Bus, is_ix: bool) {
+    let op = z.fetch(mut bus)
+    if op == 0x21 {
+        let v = z.fetch16(mut bus)
+        z.set_idx(is_ix, v)
+    } else if op == 0x22 {
+        let addr = z.fetch16(mut bus)
+        let v = z.get_idx(is_ix)
+        z80_write(mut bus, addr, (v & 0xff).to_u8())
+        z80_write(mut bus, addr.wrapping_add(1), (v >> 8).to_u8())
+    } else if op == 0x2a {
+        let addr = z.fetch16(mut bus)
+        let lo = z80_read(mut bus, addr).to_u16()
+        let hi = z80_read(mut bus, addr.wrapping_add(1)).to_u16()
+        z.set_idx(is_ix, (hi << 8) | lo)
+    } else if op == 0x23 {
+        z.set_idx(is_ix, z.get_idx(is_ix).wrapping_add(1))
+    } else if op == 0x2b {
+        z.set_idx(is_ix, z.get_idx(is_ix).wrapping_sub(1))
+    } else if op == 0x09 || op == 0x19 || op == 0x29 || op == 0x39 {
+        let idx = z.get_idx(is_ix)
+        let rhs: u16 = if op == 0x09 { (z.b.to_u16() << 8) | z.c.to_u16() }
+            else if op == 0x19 { (z.d.to_u16() << 8) | z.e.to_u16() }
+            else if op == 0x29 { idx }
+            else { z.sp }
+        let sum = idx.to_u32() + rhs.to_u32()
+        z.set_idx(is_ix, (sum & 0xffff).to_u16())
+        z.f = (z.f & 0xc4) | (if sum > 0xffff { 1 } else { 0 })
+    } else if op == 0xe1 {
+        let v = z.pop16(mut bus)
+        z.set_idx(is_ix, v)
+    } else if op == 0xe5 {
+        z.push16(mut bus, z.get_idx(is_ix))
+    } else if op == 0xe9 {
+        z.pc = z.get_idx(is_ix)
+    } else if op == 0x26 {
+        let v = z.fetch(mut bus)
+        let idx = z.get_idx(is_ix)
+        z.set_idx(is_ix, (idx & 0x00ff) | (v.to_u16() << 8))
+    } else if op == 0x2e {
+        let v = z.fetch(mut bus)
+        let idx = z.get_idx(is_ix)
+        z.set_idx(is_ix, (idx & 0xff00) | v.to_u16())
+    } else if op == 0x7c || op == 0x7d {
+        let idx = z.get_idx(is_ix)
+        z.a = if op == 0x7c { (idx >> 8).to_u8() } else { (idx & 0xff).to_u8() }
+    } else if op == 0x67 || op == 0x6f {
+        let idx = z.get_idx(is_ix)
+        if op == 0x67 {
+            z.set_idx(is_ix, (idx & 0x00ff) | (z.a.to_u16() << 8))
+        } else {
+            z.set_idx(is_ix, (idx & 0xff00) | z.a.to_u16())
+        }
+    } else if op == 0xf9 {
+        z.sp = z.get_idx(is_ix)
+    } else if op == 0x36 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let v = z.fetch(mut bus)
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        z80_write(mut bus, addr, v)
+    } else if op == 0x34 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let val = z80_read(mut bus, addr).wrapping_add(1)
+        z80_write(mut bus, addr, val)
+        z.f = z.f & 1
+        z.set_zf_sf(val)
+    } else if op == 0x35 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let val = z80_read(mut bus, addr).wrapping_sub(1)
+        z80_write(mut bus, addr, val)
+        z.f = 0x02 | (z.f & 1)
+        z.set_zf_sf(val)
+    } else if op >= 0x40 && op < 0x80 && (op & 7) == 6 && op != 0x76 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let dst = (op >> 3) & 7
+        let val = z80_read(mut bus, addr)
+        z.set_reg(mut bus, dst, val)
+    } else if op >= 0x70 && op <= 0x77 && op != 0x76 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let src = op & 7
+        let val = z.get_reg(mut bus, src)
+        z80_write(mut bus, addr, val)
+    } else if op >= 0x80 && op < 0xc0 && (op & 7) == 6 {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let val = z80_read(mut bus, addr)
+        z.alu((op >> 3) & 7, val)
+    } else if op == 0xcb {
+        let d = z.fetch(mut bus).to_i8().to_i32()
+        let sub = z.fetch(mut bus)
+        let addr = (z.get_idx(is_ix).to_i32() + d).to_u16()
+        let val = z80_read(mut bus, addr)
+        let bit = (sub >> 3) & 7
+        if sub >= 0x40 && sub < 0x80 {
+            let is_zero = (val & (1u8 << bit)) == 0
+            z.f = (z.f & 1) | 0x10 | (if is_zero { 0x40 } else { 0 })
+        } else if sub >= 0x80 && sub < 0xc0 {
+            z80_write(mut bus, addr, val & (0xff ^ (1u8 << bit)))
+        } else if sub >= 0xc0 {
+            z80_write(mut bus, addr, val | (1u8 << bit))
+        }
+    } else {
+        z.execute(mut bus, op)
+    }
+}
+
+fn Z80.execute_ed(mut z: Z80, mut bus: Bus) {
+    let sub = z.fetch(mut bus)
+    if sub == 0xb0 || sub == 0xa0 {
+        let hl = (z.h.to_u16() << 8) | z.l.to_u16()
+        let de = (z.d.to_u16() << 8) | z.e.to_u16()
+        let bc = (z.b.to_u16() << 8) | z.c.to_u16()
+        let byte = z80_read(mut bus, hl)
+        z80_write(mut bus, de, byte)
+        let nhl = hl.wrapping_add(1)
+        let nde = de.wrapping_add(1)
+        let nbc = bc.wrapping_sub(1)
+        z.h = (nhl >> 8).to_u8(); z.l = (nhl & 0xff).to_u8()
+        z.d = (nde >> 8).to_u8(); z.e = (nde & 0xff).to_u8()
+        z.b = (nbc >> 8).to_u8(); z.c = (nbc & 0xff).to_u8()
+        if sub == 0xb0 && nbc != 0 {
+            z.pc = z.pc.wrapping_sub(2)
+        }
+    } else if sub == 0xb8 || sub == 0xa8 {
+        let hl = (z.h.to_u16() << 8) | z.l.to_u16()
+        let de = (z.d.to_u16() << 8) | z.e.to_u16()
+        let bc = (z.b.to_u16() << 8) | z.c.to_u16()
+        let byte = z80_read(mut bus, hl)
+        z80_write(mut bus, de, byte)
+        let nhl = hl.wrapping_sub(1)
+        let nde = de.wrapping_sub(1)
+        let nbc = bc.wrapping_sub(1)
+        z.h = (nhl >> 8).to_u8(); z.l = (nhl & 0xff).to_u8()
+        z.d = (nde >> 8).to_u8(); z.e = (nde & 0xff).to_u8()
+        z.b = (nbc >> 8).to_u8(); z.c = (nbc & 0xff).to_u8()
+        if sub == 0xb8 && nbc != 0 {
+            z.pc = z.pc.wrapping_sub(2)
+        }
+    } else if sub == 0x46 {
+        z.im = 0
+    } else if sub == 0x56 {
+        z.im = 1
+    } else if sub == 0x5e {
+        z.im = 2
+    } else if sub == 0x47 {
+        z.i = z.a
+    } else if sub == 0x4f {
+        z.r = z.a
+    } else if sub == 0x57 {
+        z.a = z.i
+        z.set_zf_sf(z.a)
+    } else if sub == 0x5f {
+        z.a = z.r
+        z.set_zf_sf(z.a)
+    } else if sub == 0x44 {
+        let old = z.a
+        z.a = (0u8).wrapping_sub(old)
+        z.f = 0x02 | (if old != 0 { 1 } else { 0 })
+        z.set_zf_sf(z.a)
+    } else if sub == 0x45 || sub == 0x4d {
+        z.pc = z.pop16(mut bus)
+    } else if sub == 0x43 || sub == 0x53 || sub == 0x63 || sub == 0x73 {
+        let addr = z.fetch16(mut bus)
+        let lo: u8 = if sub == 0x43 { z.c } else if sub == 0x53 { z.e } else if sub == 0x63 { z.l } else { (z.sp & 0xff).to_u8() }
+        let hi: u8 = if sub == 0x43 { z.b } else if sub == 0x53 { z.d } else if sub == 0x63 { z.h } else { (z.sp >> 8).to_u8() }
+        z80_write(mut bus, addr, lo)
+        z80_write(mut bus, addr.wrapping_add(1), hi)
+    } else if sub == 0x4b || sub == 0x5b || sub == 0x6b || sub == 0x7b {
+        let addr = z.fetch16(mut bus)
+        let lo = z80_read(mut bus, addr)
+        let hi = z80_read(mut bus, addr.wrapping_add(1))
+        if sub == 0x4b { z.b = hi; z.c = lo }
+        else if sub == 0x5b { z.d = hi; z.e = lo }
+        else if sub == 0x6b { z.h = hi; z.l = lo }
+        else { z.sp = (hi.to_u16() << 8) | lo.to_u16() }
     } else {
         z.cycles += 4
     }
@@ -78,4 +663,16 @@ test "z80 fetch increments pc" {
     let bus = Bus.new(Vec.new())
     z.fetch(mut bus)
     assert z.pc == 1
+}
+
+test "z80 ld a and add" {
+    let bus = Bus.new(Vec.new())
+    bus.z80_ram[0] = 0x3e
+    bus.z80_ram[1] = 0x10
+    bus.z80_ram[2] = 0xc6
+    bus.z80_ram[3] = 0x05
+    let z = Z80.new()
+    z.step(mut bus)
+    z.step(mut bus)
+    assert z.a == 0x15
 }

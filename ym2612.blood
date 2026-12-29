@@ -31,6 +31,11 @@ pub struct YM2612 {
     pub channels: Vec<YM2612Channel>
     pub addr_latch: u16
     pub status: u8
+    pub timer_a_val: u16
+    pub timer_b_val: u8
+    pub timer_ctrl: u8
+    pub timer_a_acc: u32
+    pub timer_b_acc: u32
     pub cycles: u64
 }
 
@@ -58,7 +63,11 @@ pub fn YM2612.new() -> YM2612 {
         channels.push(YM2612Channel.new())
         i += 1
     }
-    YM2612 { channels, addr_latch: 0, status: 0, cycles: 0 }
+    YM2612 {
+        channels, addr_latch: 0, status: 0,
+        timer_a_val: 0, timer_b_val: 0, timer_ctrl: 0,
+        timer_a_acc: 0, timer_b_acc: 0, cycles: 0
+    }
 }
 
 pub fn YM2612.write_port(mut ym: YM2612, port: u8, value: u8) {
@@ -70,10 +79,45 @@ pub fn YM2612.write_port(mut ym: YM2612, port: u8, value: u8) {
     }
 }
 
+pub fn YM2612.tick(mut ym: YM2612, m68k_cycles: u32) {
+    if (ym.timer_ctrl & 0x01) != 0 {
+        let period: u32 = (1024 - ym.timer_a_val.to_u32()) * 18
+        ym.timer_a_acc += m68k_cycles
+        if ym.timer_a_acc >= period {
+            ym.timer_a_acc -= period
+            if (ym.timer_ctrl & 0x04) != 0 {
+                ym.status |= 0x01
+            }
+        }
+    }
+    if (ym.timer_ctrl & 0x02) != 0 {
+        let period: u32 = (256 - ym.timer_b_val.to_u32()) * 288
+        ym.timer_b_acc += m68k_cycles
+        if ym.timer_b_acc >= period {
+            ym.timer_b_acc -= period
+            if (ym.timer_ctrl & 0x08) != 0 {
+                ym.status |= 0x02
+            }
+        }
+    }
+}
+
 pub fn YM2612.write_reg(mut ym: YM2612, addr: u16, value: u8) {
     let bank: u16 = (addr >> 8) & 1
     let reg: u16 = addr & 0xff
-    if reg == 0x28 {
+    if bank == 0 && reg == 0x24 {
+        ym.timer_a_val = (ym.timer_a_val & 0x03) | (value.to_u16() << 2)
+    } else if bank == 0 && reg == 0x25 {
+        ym.timer_a_val = (ym.timer_a_val & 0x3fc) | (value & 0x03).to_u16()
+    } else if bank == 0 && reg == 0x26 {
+        ym.timer_b_val = value
+    } else if bank == 0 && reg == 0x27 {
+        if (value & 0x10) != 0 { ym.status &= 0xfe }
+        if (value & 0x20) != 0 { ym.status &= 0xfd }
+        if (value & 0x01) != 0 && (ym.timer_ctrl & 0x01) == 0 { ym.timer_a_acc = 0 }
+        if (value & 0x02) != 0 && (ym.timer_ctrl & 0x02) == 0 { ym.timer_b_acc = 0 }
+        ym.timer_ctrl = value
+    } else if reg == 0x28 {
         if value == 0 {
             let i: u64 = 0
             while i < 6 {
@@ -179,19 +223,19 @@ pub fn YM2612.next_sample(mut ym: YM2612) -> i16 {
     let total: i32 = 0
     let i: u64 = 0
     while i < ym.channels.len() {
-        let ch = ym.channels[i]
-        let o0 = ch.operators[0]
-        let o1 = ch.operators[1]
-        let o2 = ch.operators[2]
-        let o3 = ch.operators[3]
-        let mul: u64 = if o0.mul == 0 { 1 } else { o0.mul.to_u64() }
-        let shift: u32 = (ch.block & 7).to_u32()
-        let base: u64 = (ch.fnum.to_u64().wrapping_mul(mul)) << shift
+        let mul: u64 = if ym.channels[i].operators[0].mul == 0 { 1 } else { ym.channels[i].operators[0].mul.to_u64() }
+        let shift: u32 = (ym.channels[i].block & 7).to_u32()
+        let base: u64 = (ym.channels[i].fnum.to_u64().wrapping_mul(mul)) << shift
         let step: u64 = (base.wrapping_mul(3107u64)) / 44100u64
-        let p: i32 = o0.phase.to_i32().wrapping_add((o0.output * ch.feedback.to_i32()) / 4)
+        let next_phase = ym.channels[i].operators[0].phase.wrapping_add(step.to_u32())
+        ym.channels[i].operators[0].phase = next_phase
+        let fb = ym.channels[i].feedback.to_i32()
+        let prev_out = ym.channels[i].operators[0].output
+        let p: i32 = next_phase.to_i32().wrapping_add((prev_out * fb) / 4)
         let idx: u8 = ((p >> 8) & 0xff).to_u8()
-        let rel: i32 = 127 - o0.tl.to_i32() - o0.env
+        let rel: i32 = 127 - ym.channels[i].operators[0].tl.to_i32() - ym.channels[i].operators[0].env
         let s: i32 = if rel > 0 { (ym_sine(idx) * rel) / 2 } else { 0 }
+        ym.channels[i].operators[0].output = s
         total += s
         i += 1
     }

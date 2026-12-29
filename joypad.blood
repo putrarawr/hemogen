@@ -7,6 +7,8 @@ pub struct Joypad {
     pub p2_data: u8
     pub p1_ctrl: u8
     pub p2_ctrl: u8
+    pub p1_out: u8
+    pub p2_out: u8
 }
 
 pub fn Joypad.new() -> Joypad {
@@ -15,38 +17,49 @@ pub fn Joypad.new() -> Joypad {
         p2_data: 0
         p1_ctrl: 0x00
         p2_ctrl: 0x00
+        p1_out: 0x40
+        p2_out: 0x40
     }
 }
 
-fn joy_read_port(data: u8, ctrl: u8) -> u8 {
-    let th = (ctrl & 0x40) != 0
-    let nib: u8 = if th { (data >> 4) & 0x0f } else { data & 0x0f }
-    let pressed = (0xff ^ nib) & 0x0f
+fn joy_read_port(data: u8, ctrl: u8, out: u8) -> u8 {
+    let th = ((ctrl & 0x40) == 0) || ((out & 0x40) != 0)
     if th {
-        0x70 | pressed
+        // TH=1: bit0=Up, bit1=Down, bit2=Left, bit3=Right, bit4=B, bit5=C
+        let active = data & 0x3f
+        0x40 | (0x3f ^ active)
     } else {
-        0xf0 | pressed
+        // TH=0: bit0=Up, bit1=Down, bit2=0, bit3=0, bit4=A, bit5=Start
+        let up_down = data & 0x03
+        let a_btn = (data >> 6) & 0x01
+        let start_btn = (data >> 7) & 0x01
+        let active = up_down | (a_btn << 4) | (start_btn << 5)
+        (0x3f ^ active) & 0x33
     }
 }
 
 pub fn Joypad.read(j: Joypad, port: u32) -> u8 {
     if port == 0xa10003 {
-        joy_read_port(j.p1_data, j.p1_ctrl)
+        joy_read_port(j.p1_data, j.p1_ctrl, j.p1_out)
     } else if port == 0xa10005 {
-        joy_read_port(j.p2_data, j.p2_ctrl)
-    } else if port == 0xa10004 {
-        (j.p1_ctrl & 0x40) | 0x3f
-    } else if port == 0xa10006 {
-        (j.p2_ctrl & 0x40) | 0x3f
+        joy_read_port(j.p2_data, j.p2_ctrl, j.p2_out)
+    } else if port == 0xa10009 || port == 0xa10004 {
+        j.p1_ctrl
+    } else if port == 0xa1000b || port == 0xa10006 {
+        j.p2_ctrl
     } else {
         0xff
     }
 }
 
 pub fn Joypad.write(mut j: Joypad, port: u32, value: u8) {
-    if port == 0xa10004 {
+    if port == 0xa10003 {
+        j.p1_out = value
+    } else if port == 0xa10005 {
+        j.p2_out = value
+    } else if port == 0xa10009 || port == 0xa10004 {
         j.p1_ctrl = value
-    } else if port == 0xa10006 {
+    } else if port == 0xa1000b || port == 0xa10006 {
         j.p2_ctrl = value
     }
 }
@@ -77,27 +90,35 @@ pub fn Joypad.set_p2(mut j: Joypad, up: bool, down: bool, left: bool, right: boo
 
 test "joypad default all released" {
     let j = Joypad.new()
-    assert j.read(0xa10003) == 0xff
-    assert j.read(0xa10005) == 0xff
+    assert j.read(0xa10003) == 0x7f
+    j.write(0xa10009, 0x40)
+    j.write(0xa10003, 0x00)
+    assert j.read(0xa10003) == 0x33
+    j.write(0xa10003, 0x40)
+    assert j.read(0xa10003) == 0x7f
 }
 
-test "joypad p1 active low th low" {
+test "joypad p1 active low th high dpad and bc" {
     let j = Joypad.new()
-    j.set_p1(false, true, false, true, false, false, false, false)
+    j.write(0xa10009, 0x40)
+    j.write(0xa10003, 0x40)
+    j.set_p1(false, true, false, true, false, true, false, false)
     let data = j.read(0xa10003)
     assert (data & 0x01) == 0x01
     assert (data & 0x02) == 0x00
-    assert (data & 0x04) == 0x01
+    assert (data & 0x04) == 0x04
     assert (data & 0x08) == 0x00
+    assert (data & 0x10) == 0x00
+    assert (data & 0x20) == 0x20
 }
 
-test "joypad p1 th high reads buttons" {
+test "joypad p1 th low reads a and start" {
     let j = Joypad.new()
-    j.write(0xa10004, 0x40)
-    j.set_p1(false, false, false, false, true, true, false, false)
+    j.write(0xa10009, 0x40)
+    j.write(0xa10003, 0x00)
+    j.set_p1(false, false, false, false, true, false, false, true)
     let data = j.read(0xa10003)
-    assert (data & 0x01) == 0x00
-    assert (data & 0x02) == 0x00
-    assert (data & 0x04) == 0x01
-    assert (data & 0x08) == 0x01
+    assert (data & 0x0c) == 0x00
+    assert (data & 0x10) == 0x00
+    assert (data & 0x20) == 0x00
 }

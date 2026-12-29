@@ -106,9 +106,10 @@ test "psg write volume" {
 
 test "psg produces tone" {
     let psg = PSG.new()
-    psg.write_byte(0x80)
+    psg.write_byte(0xc0)
     psg.write_byte(0x20)
-    psg.write_byte(0x9f)
+    psg.write_byte(0x80)
+    psg.write_byte(0xfe)
     let s = psg.next_sample()
     assert s != 0i16
 }

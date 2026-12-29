@@ -37,11 +37,25 @@ test "rom writes are ignored and open bus reads ones" {
     assert bus.read_u32(0x500000) == 0xffffffff
 }
 
-test "z80 stub reads zero and ignores writes" {
+test "z80 ram reads and writes" {
     let bus = bus_with([0, 0, 0, 0])
     bus.write_u16(0xa00000, 0x1234)
-    assert bus.read_u16(0xa00000) == 0
-    assert bus.read_u8(0xa0ffff) == 0
+    assert bus.read_u16(0xa00000) == 0x1234
+}
+
+test "z80 busreq and reset" {
+    let bus = bus_with([0, 0, 0, 0])
+    assert bus.read_u8(0xa11100) == 0x01
+    bus.write_u8(0xa11200, 0x01)
+    bus.write_u8(0xa11100, 0x01)
+    assert bus.read_u8(0xa11100) == 0x00
+}
+
+test "sram enable and read write" {
+    let bus = Bus.new(Vec.filled(1024u64, 0u8))
+    bus.write_u8(0xa130f1, 0x01)
+    bus.write_u16(0x200000, 0xabcd)
+    assert bus.read_u16(0x200000) == 0xabcd
 }
 
 test "io and bank registers store values" {
