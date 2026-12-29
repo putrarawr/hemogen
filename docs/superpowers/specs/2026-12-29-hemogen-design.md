@@ -1,7 +1,7 @@
 # Hemogen - Emulator Sega Genesis / Mega Drive headless dalam Blood
 
 - Tanggal: 2026-12-29
-- Status: **v1 COMPLETE** ✓, **v2 IN PROGRESS** (audio foundation)
+- Status: **v1 COMPLETE** ✓, **v2 COMPLETE** ✓ (audio foundation)
 - Target compiler: Blood 0.0.26 (di-pin)
 - Nama project: `hemogen` (binary: `hemogen`)
 
@@ -46,13 +46,13 @@ v1 dianggap selesai jika:
 **v1.1 (Completed)**
 - ✅ Joypad controller (P1/P2) support
 
-**v2 (In Progress)**
-- 🔧 Z80 coprocessor skeleton
-- 🔧 YM2612 FM synth (6-channel) skeleton
-- 🔧 PSG 3-channel sound generator skeleton
-- ⏳ Audio output (WAV encoder)
-- ⏳ Z80 instruction interpreter
-- ⏳ Full audio synthesis & mixing
+**v2 (Complete)**
+- ✅ Z80 coprocessor instruction executor
+- ✅ YM2612 FM synth (6-channel operators, algorithms, feedback)
+- ✅ PSG 3-channel sound generator
+- ✅ Audio mixer (YM2612 + PSG with clamp)
+- ✅ WAV audio encoder (44.1kHz, 16-bit stereo)
+- ✅ CLI audio output: `hemogen run <rom> --audio`
 
 **v2+ (Future)**
 - Region PAL
