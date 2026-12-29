@@ -1,0 +1,65 @@
+namespace hemogen
+
+pub struct Z80 {
+    pub a: u8
+    pub b: u8
+    pub c: u8
+    pub d: u8
+    pub e: u8
+    pub h: u8
+    pub l: u8
+    pub f: u8
+    pub pc: u16
+    pub sp: u16
+    pub cycles: u64
+}
+
+pub fn Z80.new() -> Z80 {
+    Z80 {
+        a: 0
+        b: 0
+        c: 0
+        d: 0
+        e: 0
+        h: 0
+        l: 0
+        f: 0
+        pc: 0
+        sp: 0
+        cycles: 0
+    }
+}
+
+pub fn Z80.reset(mut z: Z80) {
+    z.pc = 0
+    z.sp = 0
+    z.cycles = 0
+    z.f = 0
+}
+
+pub fn Z80.fetch(mut z: Z80, mut bus: Bus) -> u8 {
+    let addr = z.pc.to_u32()
+    z.pc = z.pc.wrapping_add(1)
+    z.cycles += 4
+    bus.read_u8(0xa00000 | addr)
+}
+
+pub fn Z80.step(mut z: Z80, mut bus: Bus) -> u32 {
+    let start = z.cycles
+    let op = z.fetch(mut bus)
+    z.cycles += 4
+    (z.cycles - start).to_u32()
+}
+
+test "z80 reset" {
+    let z = Z80.new()
+    assert z.pc == 0
+    assert z.sp == 0
+}
+
+test "z80 fetch increments pc" {
+    let z = Z80.new()
+    let bus = Bus.new(Vec.new())
+    z.fetch(mut bus)
+    assert z.pc == 1
+}

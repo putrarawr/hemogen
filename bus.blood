@@ -10,6 +10,7 @@ pub struct Bus {
     pub io: Vec<u8>
     pub bank: Vec<u8>
     pub joypad: Joypad
+    pub z80: Z80
     pub cycles: u64
     pub line_cycle: u32
     pub flat: bool
@@ -27,6 +28,7 @@ pub fn Bus.new(move rom: Vec<u8>) -> Bus {
         io
         bank: Vec.filled(32u64, 0u8)
         joypad: Joypad.new()
+        z80: Z80.new()
         cycles: 0
         line_cycle: 0
         flat: false
