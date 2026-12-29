@@ -1,0 +1,82 @@
+namespace hemogen
+
+pub const CYCLE_PER_SAMPLE: u32 = 42
+
+pub struct TimingController {
+    pub master_cycles: u64
+    pub cpu_cycles: u64
+    pub z80_cycles: u64
+    pub vdp_cycles: u64
+    pub sample_buffer_index: u32
+}
+
+pub fn TimingController.new() -> TimingController {
+    TimingController {
+        master_cycles: 0
+        cpu_cycles: 0
+        z80_cycles: 0
+        vdp_cycles: 0
+        sample_buffer_index: 0
+    }
+}
+
+pub fn TimingController.add_cpu_cycles(mut tc: TimingController, cycles: u32) {
+    tc.cpu_cycles += cycles.to_u64()
+    tc.master_cycles += cycles.to_u64()
+}
+
+pub fn TimingController.add_z80_cycles(mut tc: TimingController, cycles: u32) {
+    tc.z80_cycles += cycles.to_u64()
+    tc.master_cycles += (cycles / 3).to_u64()
+}
+
+pub fn TimingController.add_vdp_cycles(mut tc: TimingController, cycles: u32) {
+    tc.vdp_cycles += cycles.to_u64()
+}
+
+pub fn TimingController.sample_ready(tc: TimingController) -> bool {
+    tc.master_cycles >= (tc.sample_buffer_index.to_u64() * CYCLE_PER_SAMPLE.to_u64())
+}
+
+pub fn TimingController.next_sample(mut tc: TimingController) {
+    tc.sample_buffer_index += 1
+}
+
+pub fn TimingController.frame_complete(tc: TimingController) -> bool {
+    tc.vdp_cycles >= 262u64 * 488u64
+}
+
+pub fn TimingController.reset_frame(mut tc: TimingController) {
+    tc.vdp_cycles = 0
+}
+
+test "timing controller tracks cycles" {
+    let tc = TimingController.new()
+    assert tc.master_cycles == 0
+    tc.add_cpu_cycles(100)
+    assert tc.master_cycles == 100
+    assert tc.cpu_cycles == 100
+}
+
+test "timing controller z80 ratio" {
+    let tc = TimingController.new()
+    tc.add_z80_cycles(300)
+    assert tc.z80_cycles == 300
+    assert tc.master_cycles == 100
+}
+
+test "timing controller sample ready" {
+    let tc = TimingController.new()
+    assert !tc.sample_ready()
+    tc.add_cpu_cycles(42)
+    assert tc.sample_ready()
+    tc.next_sample()
+    assert !tc.sample_ready()
+}
+
+test "timing controller frame complete" {
+    let tc = TimingController.new()
+    assert !tc.frame_complete()
+    tc.add_vdp_cycles(262 * 488)
+    assert tc.frame_complete()
+}
