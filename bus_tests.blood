@@ -1,0 +1,106 @@
+namespace hemogen
+
+fn bus_with(bytes: [u8; 4]) -> Bus {
+    let rom: Vec<u8> = Vec.new()
+    for b in bytes {
+        rom.push(b)
+    }
+    Bus.new(move rom)
+}
+
+test "rom is big endian and mirrors within 4 mib" {
+    let bus = bus_with([0x01, 0x02, 0x03, 0x04])
+    assert bus.read_u8(0) == 0x01
+    assert bus.read_u8(4) == 0x01
+    assert bus.read_u16(0) == 0x0102
+    assert bus.read_u32(0) == 0x01020304
+    assert bus.read_u16(0x3ffffe) == 0x0304
+}
+
+test "work ram mirrors across top 2 mib" {
+    let bus = bus_with([0, 0, 0, 0])
+    bus.write_u16(0xe00010, 0x1234)
+    assert bus.read_u16(0xff0010) == 0x1234
+    assert bus.read_u8(0xe00010) == 0x12
+    bus.write_u8(0xff0012, 0xab)
+    assert bus.read_u8(0xe00012) == 0xab
+    bus.write_u32(0xe00020, 0xdeadbeef)
+    assert bus.read_u32(0xe00020) == 0xdeadbeef
+}
+
+test "rom writes are ignored and open bus reads ones" {
+    let bus = bus_with([0x11, 0x22, 0x33, 0x44])
+    bus.write_u16(0, 0xabcd)
+    assert bus.read_u16(0) == 0x1122
+    assert bus.read_u8(0x400000) == 0xff
+    assert bus.read_u16(0x400000) == 0xffff
+    assert bus.read_u32(0x500000) == 0xffffffff
+}
+
+test "z80 stub reads zero and ignores writes" {
+    let bus = bus_with([0, 0, 0, 0])
+    bus.write_u16(0xa00000, 0x1234)
+    assert bus.read_u16(0xa00000) == 0
+    assert bus.read_u8(0xa0ffff) == 0
+}
+
+test "io and bank registers store values" {
+    let bus = bus_with([0, 0, 0, 0])
+    assert bus.read_u8(0xa10001) == 0x80
+    bus.write_u8(0xa10003, 0x5a)
+    assert bus.read_u8(0xa10003) == 0x5a
+    bus.write_u16(0xa13000, 0x0003)
+    assert bus.read_u8(0xa13000) == 0x00
+    assert bus.read_u8(0xa13001) == 0x03
+}
+
+test "vdp ports through the bus" {
+    let bus = bus_with([0, 0, 0, 0])
+    bus.write_u16(0xc00004, 0x8f02)
+    bus.write_u16(0xc00004, 0x4000)
+    bus.write_u16(0xc00004, 0x0000)
+    bus.write_u16(0xc00000, 0xcafe)
+    bus.write_u16(0xc00000, 0xbabe)
+    assert bus.vdp.vram[0] == 0xca
+    assert bus.vdp.vram[1] == 0xfe
+    assert bus.vdp.vram[2] == 0xba
+    assert bus.vdp.vram[3] == 0xbe
+    assert bus.vdp.address == 4
+    bus.write_u16(0xc00004, 0x0000)
+    bus.write_u16(0xc00004, 0x0000)
+    assert bus.read_u16(0xc00000) == 0xcafe
+    assert bus.read_u16(0xc00000) == 0xbabe
+    let status = bus.read_u16(0xc00004)
+    assert (status & 0x3400) == 0x3400
+}
+
+test "vdp dma from rom fills vram" {
+    let bus = bus_with([0x12, 0x34, 0x56, 0x78])
+    bus.write_u16(0xc00004, 0x8f02)
+    bus.vdp.regs[1] = 0x10
+    bus.vdp.regs[19] = 2
+    bus.vdp.regs[20] = 0
+    bus.vdp.regs[21] = 0
+    bus.vdp.regs[22] = 0
+    bus.vdp.regs[23] = 0
+    bus.write_u16(0xc00004, 0x4000)
+    bus.write_u16(0xc00004, 0x0080)
+    assert bus.vdp.vram[0] == 0x12
+    assert bus.vdp.vram[1] == 0x34
+    assert bus.vdp.vram[2] == 0x56
+    assert bus.vdp.vram[3] == 0x78
+}
+
+test "tick reaches vblank after 225 lines" {
+    let bus = bus_with([0, 0, 0, 0])
+    bus.write_u16(0xc00004, 0x8120)
+    for _ in 0..225u64 {
+        bus.tick(488)
+    }
+    assert bus.cycles == 225 * 488
+    assert bus.vdp.line == 224
+    assert bus.vdp.vint_pending
+    assert bus.irq_level() == 6
+    bus.acknowledge_irq(6)
+    assert bus.irq_level() == 0
+}

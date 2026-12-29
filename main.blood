@@ -1,0 +1,60 @@
+namespace hemogen
+
+fn usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("usage: hemogen run <rom> | hemogen cputest <file.json>\n")?
+}
+
+fn run_emulation(rom_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, RomError } {
+    let rom = Rom.load(rom_path)?
+    let cpu = Cpu.new()
+    let bus = Bus.new(move rom.bytes)
+    cpu.reset(mut bus)
+    let start_frames = bus.vdp.frames
+    while bus.vdp.frames < start_frames + 1 {
+        let cycles = cpu.step(mut bus)
+        bus.tick(cycles)
+    }
+    let ppm = frame_ppm(bus.vdp)
+    std.sys.Stdio.write_out(ppm)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.len() < 1 {
+            usage()?
+            return 2
+        }
+        let cmd = args[0]
+        if cmd == "cputest" {
+            if args.len() < 2 {
+                usage()?
+                return 2
+            }
+            let text = std.sys.Fs.read_text(args[1])?
+            let summary = run_single_step(text)?
+            std.sys.Stdio.write_out("passed ${summary.passed}, failed ${summary.failed}, wrong time ${summary.wrong_time}, address errors ${summary.address_errors}, disputed ${summary.disputed}\n")?
+            for line in summary.first_failures {
+                std.sys.Stdio.write_out("  ${line}\n")?
+            }
+            if summary.failed > 0 || summary.wrong_time > 0 {
+                return 1
+            }
+            return 0
+        } else if cmd == "run" {
+            if args.len() < 2 {
+                usage()?
+                return 2
+            }
+            run_emulation(args[1])?
+            return 0
+        }
+        usage()?
+        2
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("error")
+            1
+        }
+    }
+}

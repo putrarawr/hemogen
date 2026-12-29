@@ -1,0 +1,43 @@
+namespace hemogen
+
+@derive(Copy, Eq, Show)
+pub enum RomError {
+    Empty
+    TooLarge { size: u64 }
+}
+
+pub const ROM_MAX: u64 = 4 * 1024 * 1024
+
+pub struct Rom {
+    pub bytes: Vec<u8>
+}
+
+pub fn Rom.load(path: str) -> Rom needs { std.sys.Fs } fails { std.sys.IoError, RomError } {
+    let bytes = std.sys.Fs.read(path)?
+    Rom.from_bytes(move bytes)?
+}
+
+pub fn Rom.from_bytes(move bytes: Vec<u8>) -> Rom fails { RomError } {
+    let size = bytes.len()
+    if size == 0 { fail RomError.Empty }
+    if size > ROM_MAX { fail RomError.TooLarge { size } }
+    Rom { bytes }
+}
+
+pub fn Rom.title(r: Rom) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..16u64 {
+        let at = 0x100 + i
+        if at < r.bytes.len() {
+            let c = r.bytes[at]
+            if c >= 0x20 && c < 0x7F {
+                out.push_byte(c)
+            }
+        }
+    }
+    out.to_str_ascii() ?? "unknown"
+}
+
+pub fn Rom.size(r: Rom) -> u64 {
+    r.bytes.len()
+}

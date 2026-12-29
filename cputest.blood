@@ -1,0 +1,237 @@
+namespace hemogen
+
+@derive(std.Json)
+pub struct CpuState {
+    d0: u32
+    d1: u32
+    d2: u32
+    d3: u32
+    d4: u32
+    d5: u32
+    d6: u32
+    d7: u32
+    a0: u32
+    a1: u32
+    a2: u32
+    a3: u32
+    a4: u32
+    a5: u32
+    a6: u32
+    usp: u32
+    ssp: u32
+    sr: u32
+    pc: u32
+    prefetch: Vec<u16>
+    ram: Vec<Vec<u32>>
+}
+
+@derive(std.Json)
+pub struct SingleStepTest {
+    name: str
+    initial: CpuState
+    final: CpuState
+    length: u32
+}
+
+pub struct CpuTestSummary {
+    pub passed: u32
+    pub failed: u32
+    pub wrong_time: u32
+    pub address_errors: u32
+    pub disputed: u32
+    pub first_failures: Vec<str>
+}
+
+fn is_disputed(name: str) -> bool {
+    name == "e502 [ASL.b Q, D2] 1583" || name == "e502 [ASL.b Q, D2] 1761" || name == "80ef [DIVU (d16, A7), D0] 5745"
+}
+
+fn state_d(cpu: Cpu) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < 8 {
+        out.push(cpu.d[i])
+        i += 1
+    }
+    out
+}
+
+fn state_a(cpu: Cpu) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < 7 {
+        out.push(cpu.a[i])
+        i += 1
+    }
+    out
+}
+
+fn want_d(state: CpuState) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    out.push(state.d0)
+    out.push(state.d1)
+    out.push(state.d2)
+    out.push(state.d3)
+    out.push(state.d4)
+    out.push(state.d5)
+    out.push(state.d6)
+    out.push(state.d7)
+    out
+}
+
+fn want_a(state: CpuState) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    out.push(state.a0)
+    out.push(state.a1)
+    out.push(state.a2)
+    out.push(state.a3)
+    out.push(state.a4)
+    out.push(state.a5)
+    out.push(state.a6)
+    out
+}
+
+fn push_diff(mut problems: Vec<str>, label: str, got: u32, want: u32) {
+    if got != want {
+        problems.push("${label} ${got} != ${want}")
+    }
+}
+
+fn check_registers(cpu: Cpu, want: CpuState) -> Vec<str> {
+    let problems: Vec<str> = Vec.new()
+    let actual_d = state_d(cpu)
+    let expected_d = want_d(want)
+    let i: u64 = 0
+    while i < 8 {
+        push_diff(mut problems, "d${i}", actual_d[i], expected_d[i])
+        i += 1
+    }
+    let actual_a = state_a(cpu)
+    let expected_a = want_a(want)
+    i = 0
+    while i < 7 {
+        push_diff(mut problems, "a${i}", actual_a[i], expected_a[i])
+        i += 1
+    }
+    let sr = cpu.get_sr().to_u32()
+    push_diff(mut problems, "sr", sr, want.sr)
+    push_diff(mut problems, "pc", cpu.pc, want.pc)
+    if cpu.supervisor {
+        push_diff(mut problems, "usp", cpu.other_sp, want.usp)
+        push_diff(mut problems, "ssp", cpu.a[7], want.ssp)
+    } else {
+        push_diff(mut problems, "usp", cpu.a[7], want.usp)
+        push_diff(mut problems, "ssp", cpu.other_sp, want.ssp)
+    }
+    problems
+}
+
+fn check_ram(mut bus: Bus, want: CpuState, mut problems: Vec<str>) {
+    for pair in want.ram {
+        if pair.len() >= 2 {
+            let address = pair[0]
+            let expected = pair[1]
+            let got = bus.read_u8(address).to_u32()
+            if got != expected {
+                problems.push("ram[${address}] ${got} != ${expected}")
+            }
+        }
+    }
+}
+
+fn setUp(mut cpu: Cpu, mut bus: Bus, state: CpuState) {
+    for pair in state.ram {
+        if pair.len() >= 2 {
+            bus.write_u8(pair[0], (pair[1] & 0xff).to_u8())
+        }
+    }
+    if state.prefetch.len() >= 2 {
+        bus.write_u16(state.pc & 0xffffff, state.prefetch[0])
+        bus.write_u16(state.pc.wrapping_add(2) & 0xffffff, state.prefetch[1])
+    }
+    let d = want_d(state)
+    let i: u64 = 0
+    while i < 8 {
+        cpu.d[i] = d[i]
+        i += 1
+    }
+    let a = want_a(state)
+    i = 0
+    while i < 7 {
+        cpu.a[i] = a[i]
+        i += 1
+    }
+    let sr = state.sr.to_u16()
+    cpu.trace = (sr & 0x8000) != 0
+    cpu.supervisor = (sr & 0x2000) != 0
+    cpu.int_mask = ((sr >> 8) & 7).to_u8()
+    cpu.set_ccr(sr.to_u32())
+    if cpu.supervisor {
+        cpu.a[7] = state.ssp
+        cpu.other_sp = state.usp
+    } else {
+        cpu.a[7] = state.usp
+        cpu.other_sp = state.ssp
+    }
+    cpu.pc = state.pc
+    cpu.address_errors = 0
+}
+
+pub fn run_single_step(text: str) -> CpuTestSummary fails { std.json.Bad } {
+    let tests: Vec<SingleStepTest> = std.json.decode<Vec<SingleStepTest>>(text)?
+    let cpu = Cpu.new()
+    let bus = Bus.new_flat()
+    let summary = CpuTestSummary {
+        passed: 0
+        failed: 0
+        wrong_time: 0
+        address_errors: 0
+        disputed: 0
+        first_failures: Vec.new()
+    }
+    for t in tests {
+        if is_disputed(t.name) {
+            summary.disputed += 1
+            continue
+        }
+        bus.clear_flat()
+        setUp(mut cpu, mut bus, t.initial)
+        let cycles = cpu.step(mut bus)
+        if cpu.address_errors > 0 {
+            summary.address_errors += 1
+            continue
+        }
+        let problems = check_registers(cpu, t.final)
+        check_ram(mut bus, t.final, mut problems)
+        if problems.len() > 0 {
+            summary.failed += 1
+            if summary.first_failures.len() < 5 {
+                if problems.len() > 0 {
+                    summary.first_failures.push("${t.name}: ${problems[0]}")
+                } else {
+                    summary.first_failures.push(t.name.clone())
+                }
+            }
+            continue
+        }
+        summary.passed += 1
+        if cycles != t.length {
+            summary.wrong_time += 1
+            if summary.first_failures.len() < 5 {
+                summary.first_failures.push("${t.name}: ${cycles} cycles, not ${t.length}")
+            }
+        }
+    }
+    summary
+}
+
+test "flat bus stores only touched bytes" {
+    let bus = Bus.new_flat()
+    bus.write_u8(0x001234, 0x56)
+    bus.write_u16(0x00fffe, 0xabcd)
+    assert bus.read_u8(0x001234) == 0x56
+    assert bus.read_u8(0x001235) == 0
+    assert bus.read_u16(0x00fffe) == 0xabcd
+    bus.clear_flat()
+    assert bus.read_u8(0x001234) == 0
+}

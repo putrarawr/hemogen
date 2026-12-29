@@ -1,0 +1,727 @@
+namespace hemogen
+
+const VDP_FB_WIDTH: u64 = 320
+const VDP_FB_HEIGHT: u64 = 224
+const VDP_LINE_CYCLES: u32 = 488
+const VDP_LINES_NTSC: u16 = 262
+const VDP_ACTIVE_LINES: u16 = 224
+
+const STATUS_FIXED: u16 = 0x3400
+const STATUS_FIFO_EMPTY: u16 = 0x0200
+const STATUS_VINT: u16 = 0x0080
+const STATUS_SPRITE_OVERFLOW: u16 = 0x0040
+const STATUS_COLLISION: u16 = 0x0020
+const STATUS_ODD: u16 = 0x0010
+const STATUS_VBLANK: u16 = 0x0008
+const STATUS_HBLANK: u16 = 0x0004
+const STATUS_DMA: u16 = 0x0002
+
+const LAYER_PRIORITY: u8 = 0x80
+
+const SHADE_SHADOW: u16 = 0x200
+const SHADE_HIGHLIGHT: u16 = 0x400
+
+pub struct Vdp {
+    pub regs: Vec<u8>
+    pub vram: Vec<u8>
+    pub cram: Vec<u16>
+    pub vsram: Vec<u16>
+    pub palette: Vec<u16>
+    pub fb: Vec<u16>
+    pending: bool
+    code: u8
+    address: u16
+    fill_pending: bool
+    needs_dma: bool
+    vint_pending: bool
+    hint_pending: bool
+    hint_counter: i32
+    sprite_overflow: bool
+    sprite_collision: bool
+    odd_frame: bool
+    in_vblank: bool
+    in_hblank: bool
+    line: u16
+    frames: u64
+    irq_level: u8
+    line_cycle: u32
+    line_a: Vec<u8>
+    line_b: Vec<u8>
+    line_s: Vec<u8>
+}
+
+pub fn Vdp.new() -> Vdp {
+    Vdp {
+        regs: Vec.filled(24u64, 0u8)
+        vram: Vec.filled(65536u64, 0u8)
+        cram: Vec.filled(64u64, 0u16)
+        vsram: Vec.filled(40u64, 0u16)
+        palette: Vec.filled(64u64, 0u16)
+        fb: Vec.filled(VDP_FB_WIDTH * VDP_FB_HEIGHT, 0u16)
+        pending: false
+        code: 0
+        address: 0
+        fill_pending: false
+        needs_dma: false
+        vint_pending: false
+        hint_pending: false
+        hint_counter: 0
+        sprite_overflow: false
+        sprite_collision: false
+        odd_frame: false
+        in_vblank: false
+        in_hblank: false
+        line: VDP_LINES_NTSC - 1
+        frames: 0
+        irq_level: 0
+        line_cycle: 0
+        line_a: Vec.filled(336u64, 0u8)
+        line_b: Vec.filled(336u64, 0u8)
+        line_s: Vec.filled(336u64, 0u8)
+    }
+}
+
+pub fn Vdp.reset(mut v: Vdp) {
+    for i in 0..v.vram.len() {
+        v.vram[i] = 0
+    }
+    for i in 0..v.cram.len() {
+        v.cram[i] = 0
+        v.palette[i] = 0
+    }
+    for i in 0..v.vsram.len() {
+        v.vsram[i] = 0
+    }
+    for i in 0..v.regs.len() {
+        v.regs[i] = 0
+    }
+    v.pending = false
+    v.fill_pending = false
+    v.needs_dma = false
+    v.code = 0
+    v.address = 0
+    v.vint_pending = false
+    v.hint_pending = false
+    v.sprite_overflow = false
+    v.sprite_collision = false
+    v.odd_frame = false
+    v.in_vblank = false
+    v.in_hblank = false
+    v.hint_counter = 0
+    v.line = VDP_LINES_NTSC - 1
+    v.frames = 0
+    v.line_cycle = 0
+    v.update_interrupts()
+}
+
+pub fn Vdp.h40(v: Vdp) -> bool {
+    (v.regs[12] & 0x01) != 0
+}
+
+pub fn Vdp.width(v: Vdp) -> u16 {
+    if v.h40() { 320 } else { 256 }
+}
+
+pub fn Vdp.display_enabled(v: Vdp) -> bool {
+    (v.regs[1] & 0x40) != 0
+}
+
+pub fn Vdp.update_interrupts(mut v: Vdp) {
+    let level: u8 = 0
+    if v.vint_pending && (v.regs[1] & 0x20) != 0 {
+        level = 6
+    } else if v.hint_pending && (v.regs[0] & 0x10) != 0 {
+        level = 4
+    }
+    v.irq_level = level
+}
+
+pub fn Vdp.acknowledge(mut v: Vdp, level: u8) {
+    if level == 6 {
+        v.vint_pending = false
+    } else if level == 4 {
+        v.hint_pending = false
+    }
+    v.update_interrupts()
+}
+
+pub fn Vdp.start_line(mut v: Vdp) -> bool {
+    v.line = (v.line + 1) & 0xffff
+    if v.line >= VDP_LINES_NTSC {
+        v.line = 0
+        v.frames += 1
+        if (v.regs[12] & 0x02) != 0 {
+            v.odd_frame = !v.odd_frame
+        } else {
+            v.odd_frame = false
+        }
+    }
+    v.in_hblank = false
+    v.line_cycle = 0
+    if v.line == 0 {
+        v.in_vblank = false
+    }
+    if v.line < VDP_ACTIVE_LINES {
+        v.render_line(v.line)
+        false
+    } else if v.line == VDP_ACTIVE_LINES {
+        v.in_vblank = true
+        v.vint_pending = true
+        v.update_interrupts()
+        true
+    } else {
+        false
+    }
+}
+
+pub fn Vdp.start_hblank(mut v: Vdp) {
+    v.in_hblank = true
+    if v.line <= VDP_ACTIVE_LINES {
+        v.hint_counter -= 1
+        if v.hint_counter < 0 {
+            v.hint_counter = v.regs[10].to_i32()
+            v.hint_pending = true
+            v.update_interrupts()
+        }
+    } else {
+        v.hint_counter = v.regs[10].to_i32()
+    }
+}
+
+pub fn Vdp.h_counter(v: Vdp) -> u16 {
+    let total: u64 = if v.h40() { 210 } else { 171 }
+    let last: u64 = if v.h40() { 0xb6 } else { 0x93 }
+    let jump_to: u64 = if v.h40() { 0xe4 } else { 0xe9 }
+    let raw = (v.line_cycle.to_u64() * total) / VDP_LINE_CYCLES.to_u64()
+    let position = if raw >= total { total - 1 } else { raw }
+    if position <= last {
+        position.to_u16()
+    } else {
+        ((jump_to + position - last - 1) & 0xff).to_u16()
+    }
+}
+
+pub fn Vdp.v_counter(v: Vdp) -> u16 {
+    let line = v.line.to_u64()
+    let value = if line <= 0xea { line } else { line - 0xea - 1 + 0xe5 }
+    (value & 0xff).to_u16()
+}
+
+pub fn Vdp.read_hv(v: Vdp) -> u16 {
+    (v.v_counter() << 8) | v.h_counter()
+}
+
+pub fn Vdp.read_status(mut v: Vdp) -> u16 {
+    let value: u16 = STATUS_FIXED | STATUS_FIFO_EMPTY
+    if v.vint_pending {
+        value |= STATUS_VINT
+    }
+    if v.sprite_overflow {
+        value |= STATUS_SPRITE_OVERFLOW
+    }
+    if v.sprite_collision {
+        value |= STATUS_COLLISION
+    }
+    if v.odd_frame {
+        value |= STATUS_ODD
+    }
+    if v.in_vblank || !v.display_enabled() {
+        value |= STATUS_VBLANK
+    }
+    if v.in_hblank {
+        value |= STATUS_HBLANK
+    }
+    if v.needs_dma || v.fill_pending {
+        value |= STATUS_DMA
+    }
+    v.pending = false
+    v.sprite_overflow = false
+    v.sprite_collision = false
+    value
+}
+
+pub fn Vdp.write_control(mut v: Vdp, value: u16) -> bool {
+    if !v.pending {
+        if (value & 0xc000) == 0x8000 {
+            v.write_register(((value >> 8) & 0x1f).to_u8(), (value & 0xff).to_u8())
+            return false
+        }
+        v.code = (v.code & 0x3c) | (value >> 14).to_u8()
+        v.address = (v.address & 0xc000) | (value & 0x3fff)
+        v.pending = true
+        return false
+    }
+    v.pending = false
+    v.code = (v.code & 0x03) | (((value >> 2) & 0x3c).to_u8())
+    v.address = (v.address & 0x3fff) | ((value & 0x03) << 14)
+    if (v.code & 0x20) == 0 || (v.regs[1] & 0x10) == 0 {
+        return false
+    }
+    let mode = v.regs[23] >> 6
+    if mode < 2 {
+        v.needs_dma = true
+        return true
+    }
+    if mode == 2 {
+        v.fill_pending = true
+        return false
+    }
+    v.dma_copy()
+    false
+}
+
+pub fn Vdp.take_dma_request(mut v: Vdp) -> bool {
+    let was = v.needs_dma
+    v.needs_dma = false
+    was
+}
+
+fn Vdp.write_register(mut v: Vdp, reg: u8, value: u8) {
+    if reg >= 24 {
+        return
+    }
+    v.regs[reg.to_u64()] = value
+    if reg == 0 || reg == 1 {
+        v.update_interrupts()
+    }
+}
+
+pub fn Vdp.write_data(mut v: Vdp, value: u16) {
+    v.pending = false
+    if v.fill_pending {
+        v.dma_fill(value)
+        return
+    }
+    v.write_target(value)
+    v.address = v.address.wrapping_add(v.regs[15].to_u16())
+}
+
+fn Vdp.write_target(mut v: Vdp, value: u16) {
+    let kind = v.code & 0x0f
+    if kind == 0x01 {
+        v.write_vram(v.address, value)
+    } else if kind == 0x03 {
+        v.write_cram(((v.address >> 1) & 0x3f).to_u64(), value)
+    } else if kind == 0x05 {
+        let index = ((v.address >> 1) & 0x3f).to_u64()
+        if index < 40 {
+            v.vsram[index] = value & 0x7ff
+        }
+    }
+}
+
+pub fn Vdp.read_data(mut v: Vdp) -> u16 {
+    v.pending = false
+    let kind = v.code & 0x0f
+    let value: u16 = if kind == 0x00 {
+        v.vram[(v.address & 0xfffe).to_u64()].to_u16() << 8 | v.vram[(v.address | 1).to_u64()].to_u16()
+    } else if kind == 0x04 {
+        let index = ((v.address >> 1) & 0x3f).to_u64()
+        if index < 40 { v.vsram[index] } else { 0 }
+    } else if kind == 0x08 {
+        v.cram[((v.address >> 1) & 0x3f).to_u64()]
+    } else if kind == 0x0c {
+        v.vram[(v.address ^ 1).to_u64()].to_u16()
+    } else {
+        0
+    }
+    v.address = v.address.wrapping_add(v.regs[15].to_u16())
+    value
+}
+
+fn Vdp.write_vram(mut v: Vdp, address: u16, value: u16) {
+    let val = value
+    if (address & 1) != 0 {
+        val = ((value & 0xff) << 8) | (value >> 8)
+    }
+    let at = (address & 0xfffe).to_u64()
+    v.vram[at] = (val >> 8).to_u8()
+    v.vram[at + 1] = (val & 0xff).to_u8()
+}
+
+fn Vdp.write_vram_byte(mut v: Vdp, address: u16, value: u8) {
+    v.vram[address.to_u64()] = value
+}
+
+fn Vdp.write_cram(mut v: Vdp, index: u64, value: u16) {
+    if index >= 64 {
+        return
+    }
+    v.cram[index] = value & 0x0eee
+    v.palette[index] = ((value >> 1) & 0x007) | ((value >> 2) & 0x038) | ((value >> 3) & 0x1c0)
+}
+
+fn Vdp.dma_length(v: Vdp) -> u32 {
+    let len = (v.regs[20].to_u32() << 8) | v.regs[19].to_u32()
+    if len == 0 { 0x10000 } else { len }
+}
+
+fn Vdp.finish_dma(mut v: Vdp) {
+    v.regs[19] = 0
+    v.regs[20] = 0
+    v.code &= 0xdf
+}
+
+fn Vdp.dma_fill(mut v: Vdp, value: u16) {
+    v.fill_pending = false
+    let length = v.dma_length()
+    let kind = v.code & 0x0f
+    v.write_target(value)
+    for _ in 0..length.to_u64() {
+        if kind == 0x01 {
+            v.write_vram_byte(v.address ^ 1, (value >> 8).to_u8())
+        } else {
+            v.write_target(value)
+        }
+        v.address = v.address.wrapping_add(v.regs[15].to_u16())
+    }
+    v.finish_dma()
+}
+
+fn Vdp.dma_copy(mut v: Vdp) {
+    let length = v.dma_length()
+    let source: u16 = (v.regs[22].to_u16() << 8) | v.regs[21].to_u16()
+    for _ in 0..length.to_u64() {
+        let byte = v.vram[source.to_u64()]
+        v.write_vram_byte(v.address, byte)
+        source = (source + 1) & 0xffff
+        v.address = v.address.wrapping_add(v.regs[15].to_u16())
+    }
+    v.regs[21] = (source & 0xff).to_u8()
+    v.regs[22] = (source >> 8).to_u8()
+    v.finish_dma()
+}
+
+fn Vdp.render_line(mut v: Vdp, line: u16) {
+    let width = v.width()
+    let out = line.to_u64() * VDP_FB_WIDTH
+    let bg_index = (v.regs[7] & 0x3f).to_u64()
+    let bg_color = v.palette[bg_index]
+    if !v.display_enabled() || (v.regs[1] & 0x04) == 0 {
+        for x in 0..width.to_u64() {
+            v.fb[out + x] = bg_color
+        }
+        return
+    }
+    for x in 0..336u64 {
+        v.line_a[x] = 0
+        v.line_b[x] = 0
+        v.line_s[x] = 0
+    }
+    v.render_plane_into(1, line, line, 0, width)
+    v.render_plane_a_and_window(line, line, width)
+    v.render_sprites(line, width)
+    v.compose(line, width)
+}
+
+fn Vdp.plane_size(v: Vdp) -> (u64, u64) {
+    let sizes_w = [32u64, 64, 32, 128]
+    let sizes_h = [32u64, 64, 32, 128]
+    let w = sizes_w[(v.regs[16] & 3).to_u64()]
+    let h = sizes_h[((v.regs[16] >> 4) & 3).to_u64()]
+    if w == 128 {
+        h = 32
+    } else if w == 64 && h == 128 {
+        h = 64
+    }
+    (w, h)
+}
+
+fn Vdp.h_scroll(v: Vdp, plane: u16, line: u16) -> u16 {
+    let base = (v.regs[13] & 0x3f).to_u32() << 10
+    let mode = v.regs[11] & 3
+    let index: u32 = 0
+    if mode == 1 {
+        index = (line & 7).to_u32()
+    } else if mode == 2 {
+        index = (line & 0xfff8).to_u32()
+    } else if mode == 3 {
+        index = line.to_u32()
+    }
+    let at = ((base + index * 4 + plane.to_u32() * 2) & 0xffff).to_u16()
+    let hi = v.vram[at.to_u64()].to_u16()
+    let lo = v.vram[(at.wrapping_add(1)).to_u64()].to_u16()
+    ((hi << 8) | lo) & 0x3ff
+}
+
+fn Vdp.v_scroll(v: Vdp, plane: u16, column: u16) -> u16 {
+    let index: u64 = if (v.regs[11] & 0x04) != 0 {
+        let c = if column > 19 { 19 } else { column }
+        c.to_u64() * 2 + plane.to_u64()
+    } else {
+        plane.to_u64()
+    }
+    v.vsram[index] & 0x3ff
+}
+
+fn Vdp.render_plane_into(mut v: Vdp, plane: u16, line: u16, y: u16, start_x: u16, end_x: u16) {
+    let size = v.plane_size()
+    let cells_w = size.0
+    let cells_h = size.1
+    let width_mask: u64 = cells_w * 8 - 1
+    let height_mask: u64 = cells_h * 8 - 1
+    let base: u64 = if plane == 0 {
+        (v.regs[2] & 0x38).to_u32().to_u64() << 10
+    } else {
+        (v.regs[4] & 0x07).to_u32().to_u64() << 13
+    }
+    let scroll_x = v.h_scroll(plane, line).to_u64()
+    let x: u64 = start_x.to_u64()
+    while x < end_x.to_u64() {
+        let px = (x + width_mask + 1 - scroll_x) & width_mask
+        let vs = v.v_scroll(plane, (x >> 4).to_u16()).to_u64()
+        let py = (y.to_u64() + vs) & height_mask
+        let entry_at = (base + (((py >> 3) * cells_w + (px >> 3)) << 1)) & 0xffff
+        let hi = v.vram[entry_at].to_u16()
+        let lo = v.vram[(entry_at + 1) & 0xffff].to_u16()
+        let entry = (hi << 8) | lo
+        let fine = px & 7
+        let count = if 8 - fine < end_x.to_u64() - x { 8 - fine } else { end_x.to_u64() - x }
+        v.draw_tile_row(plane, x.to_u16(), entry, (py & 7).to_u16(), fine.to_u16(), count.to_u16())
+        x += count
+    }
+}
+
+fn Vdp.draw_tile_row(mut v: Vdp, plane: u16, x: u16, entry: u16, tile_row: u16, fine: u16, count: u16) {
+    let row = tile_row
+    if (entry & 0x1000) != 0 {
+        row = 7 - tile_row
+    }
+    let tile = (entry & 0x7ff).to_u32()
+    let row_at = (((tile << 5) + (row.to_u32() << 2)) & 0xffff).to_u64()
+    let attributes: u8 = ((((entry >> 15) & 1) << 7) | ((entry >> 9) & 0x30)).to_u8()
+    let flip = (entry & 0x0800) != 0
+    for i in 0..count.to_u64() {
+        let column: u64 = if flip {
+            (7u64 - fine.to_u64() - i) & 0xffff
+        } else {
+            fine.to_u64() + i
+        }
+        let byte = v.vram[(row_at + (column >> 1)) & 0xffff]
+        let pixel: u8 = if (column & 1) != 0 { byte & 0x0f } else { byte >> 4 }
+        let out: u8 = if pixel != 0 { attributes | pixel } else { attributes & LAYER_PRIORITY }
+        let at = x.to_u64() + i
+        if plane == 0 {
+            v.line_a[at] = out
+        } else {
+            v.line_b[at] = out
+        }
+    }
+}
+
+fn Vdp.render_plane_a_and_window(mut v: Vdp, line: u16, y: u16, width: u16) {
+    let h40 = v.h40()
+    let window_base: u64 = if h40 {
+        ((v.regs[3] & 0x3c).to_u32() << 10).to_u64()
+    } else {
+        ((v.regs[3] & 0x3e).to_u32() << 10).to_u64()
+    }
+    let split_y: u16 = (v.regs[18] & 0x1f).to_u16() * 8
+    let in_window_rows = if (v.regs[18] & 0x80) != 0 { line >= split_y } else { line < split_y }
+    let window_start: u16 = 0
+    let window_end: u16 = width
+    if !in_window_rows {
+        let split_x: u16 = (v.regs[17] & 0x1f).to_u16() * 16
+        if split_x > width {
+            split_x = width
+        }
+        if (v.regs[17] & 0x80) != 0 {
+            window_start = split_x
+        } else {
+            window_end = split_x
+        }
+    }
+    if window_start > 0 {
+        v.render_plane_into(0, line, y, 0, window_start)
+    }
+    if window_end < width {
+        v.render_plane_into(0, line, y, window_end, width)
+    }
+    if window_end <= window_start {
+        return
+    }
+    let cells_w: u64 = if h40 { 64 } else { 32 }
+    let tile_y: u64 = y.to_u64() >> 3
+    let x: u64 = window_start.to_u64()
+    while x < window_end.to_u64() {
+        let entry_at = (window_base + (((tile_y * cells_w) + (x >> 3)) << 1)) & 0xffff
+        let hi = v.vram[entry_at].to_u16()
+        let lo = v.vram[(entry_at + 1) & 0xffff].to_u16()
+        let entry = (hi << 8) | lo
+        let count = if 8 < window_end.to_u64() - x { 8 } else { window_end.to_u64() - x }
+        v.draw_tile_row(0, x.to_u16(), entry, y & 7, 0, count.to_u16())
+        x += 8
+    }
+}
+
+fn Vdp.sprite_table(v: Vdp) -> u64 {
+    if v.h40() {
+        ((v.regs[5] & 0x7e).to_u32().to_u64() << 9) & 0xffff
+    } else {
+        ((v.regs[5] & 0x7f).to_u32().to_u64() << 9) & 0xffff
+    }
+}
+
+fn Vdp.render_sprites(mut v: Vdp, y: u16, width: u16) {
+    let h40 = v.h40()
+    let max_sprites: u16 = if h40 { 80 } else { 64 }
+    let per_line: u16 = if h40 { 20 } else { 16 }
+    let max_dots: u16 = if h40 { 320 } else { 256 }
+    let table = v.sprite_table()
+    let index: u16 = 0
+    let visited: u16 = 0
+    let on_line: u16 = 0
+    let dots: u16 = 0
+    let masked = false
+    let running = true
+    while running {
+        let at = ((table + index.to_u64() * 8) & 0xffff)
+        let y_hi = v.vram[at].to_u16()
+        let y_lo = v.vram[(at + 1) & 0xffff].to_u16()
+        let top: i32 = ((((y_hi << 8) | y_lo) & 0x1ff).to_i32()) - 128
+        let size = v.vram[(at + 2) & 0x7fffffff].to_u16()
+        let link = v.vram[(at + 3) & 0x7fffffff] & 0x7f
+        let cells_w: u16 = (((size >> 2) & 3) + 1)
+        let cells_h: u16 = ((size & 3) + 1)
+        let row_in_sprite: i32 = y.to_i32() - top
+        if row_in_sprite >= 0 && row_in_sprite < cells_h.to_i32() * 8 {
+            on_line += 1
+            if on_line > per_line {
+                v.sprite_overflow = true
+                running = false
+                continue
+            }
+            let attributes = (v.vram[(at + 4) & 0xffff].to_u16() << 8) | v.vram[(at + 5) & 0xffff].to_u16()
+            let x_position: i32 = ((((v.vram[(at + 6) & 0xffff].to_u16() << 8) | v.vram[(at + 7) & 0xffff].to_u16()) & 0x1ff).to_i32())
+            if x_position == 0 && (on_line > 1 || masked) {
+                masked = true
+            }
+            let row: i32 = if (attributes & 0x1000) != 0 {
+                cells_h.to_i32() * 8 - 1 - row_in_sprite
+            } else {
+                row_in_sprite
+            }
+            let flip = (attributes & 0x0800) != 0
+            let left: i32 = x_position - 128
+            let priority: u8 = ((((attributes >> 15) & 1) << 7) | ((attributes >> 9) & 0x30)).to_u8()
+            let cell: u16 = 0
+            let stop_dots = false
+            while cell < cells_w {
+                dots += 8
+                if !masked {
+                    let m: i32 = if flip { cells_w.to_i32() - 1 - cell.to_i32() } else { cell.to_i32() }
+                    let tile: u32 = ((attributes & 0x7ff).to_u32() + (m * cells_h.to_i32()).to_u32() + (row / 8).to_u32()) & 0x7ff
+                    let row_at: u16 = (((tile << 5) + ((row & 7).to_u32() << 2)) & 0xffff).to_u16()
+                    v.draw_sprite_cell(left + cell.to_i32() * 8, row_at, flip, priority, width)
+                }
+                cell += 1
+                if dots >= max_dots {
+                    stop_dots = true
+                    cell = cells_w
+                }
+            }
+            if stop_dots {
+                v.sprite_overflow = true
+                running = false
+                continue
+            }
+        }
+        index = link.to_u16()
+        visited += 1
+        if index == 0 || visited >= max_sprites {
+            running = false
+        }
+    }
+}
+
+fn Vdp.draw_sprite_cell(mut v: Vdp, x: i32, row_at: u16, flip: bool, priority: u8, width: u16) {
+    for i in 0..8i32 {
+        let screen_x = x + i
+        if screen_x >= 0 && screen_x < width.to_i32() {
+            let column: i32 = if flip { 7 - i } else { i }
+            let byte = v.vram[((row_at.to_u32() + ((column >> 1).to_u32())) & 0xffff).to_u64()]
+            let pixel: u8 = if (column & 1) != 0 { byte & 0x0f } else { byte >> 4 }
+            if pixel != 0 {
+                let at = screen_x.to_u64()
+                if (v.line_s[at] & 0x0f) != 0 {
+                    v.sprite_collision = true
+                } else {
+                    v.line_s[at] = priority | pixel
+                }
+            }
+        }
+    }
+}
+
+fn plane_pixel(a: u8, b: u8, background: u8) -> u8 {
+    let a_opaque = (a & 0x0f) != 0
+    let b_opaque = (b & 0x0f) != 0
+    if a_opaque && (a & LAYER_PRIORITY) != 0 {
+        a
+    } else if b_opaque && (b & LAYER_PRIORITY) != 0 {
+        b
+    } else if a_opaque {
+        a
+    } else if b_opaque {
+        b
+    } else {
+        background
+    }
+}
+
+fn Vdp.compose(mut v: Vdp, line: u16, width: u16) {
+    let out = line.to_u64() * VDP_FB_WIDTH
+    let bg_index: u8 = v.regs[7] & 0x3f
+    let shadow_highlight = (v.regs[12] & 0x08) != 0
+    let blank_left = (v.regs[0] & 0x20) != 0
+    for x in 0..width.to_u64() {
+        if blank_left && x < 8 {
+            v.fb[out + x] = v.palette[bg_index.to_u64()]
+            continue
+        }
+        let a = v.line_a[x]
+        let b = v.line_b[x]
+        let s = v.line_s[x]
+        let below = plane_pixel(a, b, bg_index)
+        let a_high = (a & 0x0f) != 0 && (a & LAYER_PRIORITY) != 0
+        let b_high = (b & 0x0f) != 0 && (b & LAYER_PRIORITY) != 0
+        let sprite_in_front = (s & 0x0f) != 0 && ((s & LAYER_PRIORITY) != 0 || !(a_high || b_high))
+        let pixel: u8 = if sprite_in_front { s } else { below }
+        if !shadow_highlight {
+            v.fb[out + x] = v.palette[(pixel & 0x3f).to_u64()]
+            continue
+        }
+        let shade: u16 = if ((a | b) & LAYER_PRIORITY) != 0 { 0 } else { SHADE_SHADOW }
+        if sprite_in_front {
+            let color = s & 0x3f
+            if color == 0x3e {
+                pixel = below
+                shade = if shade != 0 { 0 } else { SHADE_HIGHLIGHT }
+            } else if color == 0x3f {
+                pixel = below
+                shade = SHADE_SHADOW
+            } else if (s & LAYER_PRIORITY) != 0 || (color & 0x0f) == 0x0e {
+                shade = 0
+            }
+        }
+        v.fb[out + x] = v.palette[(pixel & 0x3f).to_u64()] | shade
+    }
+}
+
+pub fn Vdp.pixel_rgb(v: Vdp, line: u16, x: u16) -> (u8, u8, u8) {
+    let raw = v.fb[line.to_u64() * VDP_FB_WIDTH + x.to_u64()]
+    let color: u16 = raw & 0x1ff
+    let r: u16 = color & 7
+    let g: u16 = (color >> 3) & 7
+    let b: u16 = (color >> 6) & 7
+    if (raw & SHADE_SHADOW) != 0 {
+        r = r / 2
+        g = g / 2
+        b = b / 2
+    } else if (raw & SHADE_HIGHLIGHT) != 0 {
+        r = r + (7 - r) / 2
+        g = g + (7 - g) / 2
+        b = b + (7 - b) / 2
+    }
+    (((r << 5) | (r << 2) | (r >> 1)).to_u8(), ((g << 5) | (g << 2) | (g >> 1)).to_u8(), ((b << 5) | (b << 2) | (b >> 1)).to_u8())
+}

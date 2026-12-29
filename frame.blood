@@ -1,0 +1,60 @@
+namespace hemogen
+
+pub const FRAME_WIDTH: u16 = 320
+pub const FRAME_HEIGHT: u16 = 224
+
+pub fn frame_ppm(vdp: Vdp) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for b in b"P6\n320 224\n255\n" {
+        out.push(b)
+    }
+    let line: u16 = 0
+    while line < FRAME_HEIGHT {
+        let x: u16 = 0
+        while x < FRAME_WIDTH {
+            let (r, g, b) = vdp.pixel_rgb(line, x)
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            x += 1
+        }
+        line += 1
+    }
+    out
+}
+
+pub fn crc32(bytes: [u8]) -> u32 {
+    let crc: u32 = 0xffffffff
+    for byte in bytes {
+        let c = crc ^ byte.to_u32()
+        let i: u32 = 0
+        let result = c
+        while i < 8 {
+            if (result & 1) != 0 {
+                result = (result >> 1) ^ 0xedb88320
+            } else {
+                result = result >> 1
+            }
+            i += 1
+        }
+        crc = result
+    }
+    crc ^ 0xffffffff
+}
+
+test "frame ppm header" {
+    let vdp = Vdp.new()
+    let ppm = frame_ppm(vdp)
+    assert ppm.len() == 15 + 320 * 224 * 3
+    let header = b"P6\n320 224\n255\n"
+    let i: u64 = 0
+    while i < 15 {
+        assert ppm[i] == header[i]
+        i += 1
+    }
+}
+
+test "crc32 test vector" {
+    let bytes = b"123456789"
+    assert crc32(bytes) == 0xcbf43926
+}

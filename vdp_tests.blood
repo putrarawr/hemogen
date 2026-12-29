@@ -1,0 +1,124 @@
+namespace hemogen
+
+fn write_cram(mut vdp: Vdp, index: u16, value: u16) {
+    let cmd: u16 = 0xc000 | (index << 1)
+    let _ = vdp.write_control(cmd)
+    let _ = vdp.write_control(0x0000)
+    vdp.write_data(value)
+}
+
+fn set_reg(mut vdp: Vdp, reg: u16, value: u16) {
+    let _ = vdp.write_control(0x8000 | (reg << 8) | value)
+}
+
+test "register write via control port" {
+    let vdp = Vdp.new()
+    set_reg(mut vdp, 7, 0x1f)
+    assert vdp.regs[7] == 0x1f
+    set_reg(mut vdp, 15, 2)
+    assert vdp.regs[15] == 2
+}
+
+test "vram command write and read with autoincrement" {
+    let vdp = Vdp.new()
+    set_reg(mut vdp, 15, 2)
+    let _ = vdp.write_control(0x4000)
+    let _ = vdp.write_control(0x0000)
+    vdp.write_data(0x1234)
+    vdp.write_data(0xabcd)
+    assert vdp.vram[0] == 0x12
+    assert vdp.vram[1] == 0x34
+    assert vdp.vram[2] == 0xab
+    assert vdp.vram[3] == 0xcd
+    assert vdp.address == 4
+    let _ = vdp.write_control(0x0000)
+    let _ = vdp.write_control(0x0000)
+    assert vdp.read_data() == 0x1234
+    assert vdp.read_data() == 0xabcd
+}
+
+test "cram write updates palette" {
+    let vdp = Vdp.new()
+    write_cram(mut vdp, 0, 0x000e)
+    write_cram(mut vdp, 1, 0x00e0)
+    assert vdp.cram[0] == 0x000e
+    assert vdp.palette[0] == 0x007
+    assert vdp.palette[1] == 0x038
+}
+
+test "background colour fills blank frame" {
+    let vdp = Vdp.new()
+    write_cram(mut vdp, 0, 0x000e)
+    vdp.render_line(0)
+    assert vdp.pixel_rgb(0, 0) == (255, 0, 0)
+    assert vdp.pixel_rgb(0, 255) == (255, 0, 0)
+}
+
+test "plane a tile renders over background" {
+    let vdp = Vdp.new()
+    write_cram(mut vdp, 0, 0x000e)
+    write_cram(mut vdp, 1, 0x00e0)
+    set_reg(mut vdp, 1, 0x44)
+    set_reg(mut vdp, 2, 0x30)
+    vdp.vram[0xc000] = 0x00
+    vdp.vram[0xc001] = 0x01
+    for i in 0..32u64 {
+        vdp.vram[32 + i] = 0x11
+    }
+    vdp.render_line(0)
+    assert vdp.line_a[0] == 0x01
+    assert vdp.pixel_rgb(0, 0) == (0, 255, 0)
+    assert vdp.pixel_rgb(0, 7) == (0, 255, 0)
+    assert vdp.pixel_rgb(0, 8) == (255, 0, 0)
+}
+
+test "vblank sets interrupt level 6" {
+    let vdp = Vdp.new()
+    set_reg(mut vdp, 1, 0x20)
+    let done = false
+    for _ in 0..226u64 {
+        let frame_done = vdp.start_line()
+        if frame_done {
+            done = true
+        }
+    }
+    assert done
+    assert vdp.vint_pending
+    assert vdp.irq_level == 6
+    let status = vdp.read_status()
+    assert (status & 0x0080) != 0
+    assert (status & 0x0008) != 0
+    vdp.acknowledge(6)
+    assert vdp.irq_level == 0
+}
+
+test "display disabled reports vblank status" {
+    let vdp = Vdp.new()
+    let status = vdp.read_status()
+    assert (status & 0x0008) != 0
+    assert (status & 0x3400) == 0x3400
+    set_reg(mut vdp, 1, 0x44)
+    let status2 = vdp.read_status()
+    assert (status2 & 0x0008) == 0
+}
+
+test "sprite renders over background" {
+    let vdp = Vdp.new()
+    write_cram(mut vdp, 0, 0x000e)
+    write_cram(mut vdp, 1, 0x00e0)
+    write_cram(mut vdp, 2, 0x0e00)
+    set_reg(mut vdp, 1, 0x44)
+    set_reg(mut vdp, 5, 0x70)
+    vdp.vram[0xe000] = 0x00
+    vdp.vram[0xe001] = 0x80
+    vdp.vram[0xe004] = 0x00
+    vdp.vram[0xe005] = 0x01
+    vdp.vram[0xe006] = 0x00
+    vdp.vram[0xe007] = 0x80
+    for i in 0..32u64 {
+        vdp.vram[32 + i] = 0x22
+    }
+    vdp.render_line(0)
+    assert vdp.line_s[0] == 0x02
+    assert vdp.pixel_rgb(0, 0) == (0, 0, 255)
+}

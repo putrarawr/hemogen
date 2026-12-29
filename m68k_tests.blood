@@ -1,0 +1,227 @@
+namespace hemogen
+
+fn boot_ram(code: Vec<u16>) -> Bus {
+    let empty: Vec<u8> = Vec.new()
+    let bus = Bus.new(move empty)
+    for i in 0..code.len() {
+        let at = 0x100 + i * 2
+        bus.ram[at] = (code[i] >> 8).to_u8()
+        bus.ram[at + 1] = (code[i] & 0xff).to_u8()
+    }
+    bus
+}
+
+fn ready_cpu() -> Cpu {
+    let cpu = Cpu.new()
+    cpu.a[7] = 0xff0000
+    cpu.pc = 0xe00100
+    cpu
+}
+
+test "moveq and add word flags" {
+    let bus = boot_ram([0x7005, 0x7203, 0xd041])
+    let cpu = ready_cpu()
+    let c1 = cpu.step(mut bus)
+    assert c1 == 4
+    assert cpu.d[0] == 5
+    assert !cpu.n && !cpu.z && !cpu.v && !cpu.c
+    let _ = cpu.step(mut bus)
+    let c3 = cpu.step(mut bus)
+    assert c3 == 4
+    assert cpu.d[0] == 8
+    assert !cpu.n && !cpu.z && !cpu.v && !cpu.c
+}
+
+test "move long immediate and predecrement roundtrip" {
+    let bus = boot_ram([0x2f3c, 0x1122, 0x3344, 0x241f])
+    let cpu = ready_cpu()
+    let c1 = cpu.step(mut bus)
+    assert c1 == 20
+    assert cpu.a[7] == 0x00fefffc
+    assert bus.ram[0xfffc] == 0x11
+    assert bus.ram[0xfffd] == 0x22
+    assert bus.ram[0xfffe] == 0x33
+    assert bus.ram[0xffff] == 0x44
+    let _ = cpu.step(mut bus)
+    assert cpu.d[2] == 0x11223344
+    assert cpu.a[7] == 0xff0000
+}
+
+test "move word immediate to abs long and back to register" {
+    let bus = boot_ram([0x33fc, 0x1234, 0x00e0, 0x1000, 0x3239, 0x00e0, 0x1000])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    assert bus.ram[0x1000] == 0x12
+    assert bus.ram[0x1001] == 0x34
+    let _ = cpu.step(mut bus)
+    assert cpu.d[1] == 0x1234
+    assert !cpu.n && !cpu.z && !cpu.v && !cpu.c
+}
+
+test "dbra loops four times" {
+    let bus = boot_ram([0x7003, 0x5241, 0x51c8, 0xfffc])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    for _ in 0..3u64 {
+        let _ = cpu.step(mut bus)
+        let _ = cpu.step(mut bus)
+    }
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert cpu.d[1] == 4
+    assert cpu.d[0] == 0xffff
+    assert cpu.pc == 0xe00108
+}
+
+test "addq overflow sets v and n" {
+    let bus = boot_ram([0x303c, 0x7fff, 0x5240])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert (cpu.d[0] & 0xffff) == 0x8000
+    assert cpu.v && cpu.n && !cpu.z && !cpu.c && !cpu.x
+}
+
+test "subq borrow sets c and x" {
+    let bus = boot_ram([0x303c, 0x0000, 0x5340])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert (cpu.d[0] & 0xffff) == 0xffff
+    assert cpu.n && !cpu.z && cpu.c && cpu.x && !cpu.v
+}
+
+test "static bit set and test" {
+    let bus = boot_ram([0x08c0, 0x0003, 0x0800, 0x0003])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 8
+    assert cpu.z
+    let _ = cpu.step(mut bus)
+    assert !cpu.z
+}
+
+test "lsl word by one sets carry and zero" {
+    let bus = boot_ram([0x303c, 0x8000, 0xe348])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert (cpu.d[0] & 0xffff) == 0
+    assert cpu.z && !cpu.n && !cpu.v && cpu.c && cpu.x
+}
+
+test "mulu and divu" {
+    let bus = boot_ram([0x720c, 0x7032, 0xc0c1, 0x7207, 0x303c, 0x2710, 0x80c1])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 50 * 12
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 0x00040594
+    assert !cpu.v && !cpu.c
+}
+
+test "abcd and exg" {
+    let bus = boot_ram([0x7027, 0x7215, 0xc300, 0xc141])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert cpu.d[1] == 0x42
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 0x42
+    assert cpu.d[1] == 0x27
+}
+
+test "lea and jsr rts" {
+    let bus = boot_ram([0x41f9, 0x00e0, 0x0010, 0x4eb9, 0x00e0, 0x0200, 0x7001])
+    bus.ram[0x200] = 0x4e
+    bus.ram[0x201] = 0x75
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    assert cpu.a[0] == 0x00e00010
+    let _ = cpu.step(mut bus)
+    assert cpu.pc == 0x00e00200
+    assert cpu.a[7] == 0x00fefffc
+    let _ = cpu.step(mut bus)
+    assert cpu.pc == 0xe0010c
+    assert cpu.a[7] == 0xff0000
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 1
+}
+
+test "illegal instruction takes vector 4" {
+    let rom: Vec<u8> = Vec.filled(0x400, 0)
+    let sp: u32 = 0x00ff0000
+    rom[0] = 0x00
+    rom[1] = 0xff
+    rom[2] = 0x00
+    rom[3] = 0x00
+    rom[4] = 0x00
+    rom[5] = 0x00
+    rom[6] = 0x01
+    rom[7] = 0x00
+    rom[16] = 0x00
+    rom[17] = 0x00
+    rom[18] = 0x02
+    rom[19] = 0x00
+    rom[0x100] = 0x4a
+    rom[0x101] = 0xfc
+    let bus = Bus.new(move rom)
+    let cpu = Cpu.new()
+    cpu.reset(mut bus)
+    assert cpu.a[7] == sp
+    assert cpu.pc == 0x100
+    let _ = cpu.step(mut bus)
+    assert cpu.pc == 0x200
+    assert cpu.a[7] == 0x00fefffa
+    assert bus.ram[0xfffc] == 0x00
+    assert bus.ram[0xfffd] == 0x00
+    assert bus.ram[0xfffe] == 0x01
+    assert bus.ram[0xffff] == 0x00
+    assert bus.ram[0xfffa] == 0x27
+    assert bus.ram[0xfffb] == 0x00
+}
+
+test "vblank interrupt level 6 vectors through 30" {
+    let rom: Vec<u8> = Vec.filled(0x400, 0)
+    let sp: u32 = 0x00ff0000
+    rom[0] = 0x00
+    rom[1] = 0xff
+    rom[2] = 0x00
+    rom[3] = 0x00
+    rom[4] = 0x00
+    rom[5] = 0x00
+    rom[6] = 0x01
+    rom[7] = 0x00
+    rom[0x78] = 0x00
+    rom[0x79] = 0x00
+    rom[0x7a] = 0x02
+    rom[0x7b] = 0x00
+    rom[0x100] = 0x4e
+    rom[0x101] = 0x71
+    let bus = Bus.new(move rom)
+    let cpu = Cpu.new()
+    cpu.reset(mut bus)
+    cpu.int_mask = 0
+    bus.vdp.irq_level = 6
+    cpu.step(mut bus)
+    assert cpu.pc == 0x200
+    assert cpu.a[7] == 0x00fefffa
+    assert cpu.int_mask == 6
+    assert bus.vdp.irq_level == 0
+    assert sp == 0x00ff0000
+}
+
+test "divs signed quotient and remainder" {
+    let bus = boot_ram([0x7221, 0x203c, 0xffff, 0xfff9, 0x81c1])
+    let cpu = ready_cpu()
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    let _ = cpu.step(mut bus)
+    assert cpu.d[0] == 0xfff90000
+    assert !cpu.v && !cpu.c && cpu.z && !cpu.n
+}

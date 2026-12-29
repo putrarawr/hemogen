@@ -1,0 +1,6 @@
+Package {
+    name: "hemogen"
+    version: "0.1.0"
+    entry: "hemogen.main"
+    toolchain: "0.0.26"
+}

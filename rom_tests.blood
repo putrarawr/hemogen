@@ -1,0 +1,40 @@
+namespace hemogen
+
+test "from_bytes keeps bytes and reads title" {
+    let data: Vec<u8> = Vec.filled(0x200, 0)
+    let name = "SEGA GENESIS"
+    for i in 0..name.len() {
+        data[0x100 + i] = name.byte(i)
+    }
+    let rom = Rom.from_bytes(move data)?
+    assert rom.size() == 0x200
+    assert rom.title() == "SEGA GENESIS"
+    assert rom.bytes[0x100] == 0x53
+}
+
+test "from_bytes rejects empty rom" {
+    let r = try Rom.from_bytes(Vec.new())
+    assert r.is_err()
+}
+
+test "from_bytes rejects too-large rom" {
+    let data: Vec<u8> = Vec.filled(ROM_MAX + 1, 0)
+    let r = try Rom.from_bytes(move data)
+    assert r.is_err()
+}
+
+test "loads from fs" {
+    provide { std.sys.MemFs } {
+        let data: Vec<u8> = Vec.filled(0x200, 0)
+        std.sys.Fs.write("rom.bin", data)?
+        let rom = Rom.load("rom.bin")?
+        assert rom.size() == 0x200
+    }
+}
+
+test "load reports missing file" {
+    provide { std.sys.MemFs } {
+        let r: Option<Rom> = try Rom.load("missing.bin")
+        assert r.is_none()
+    }
+}

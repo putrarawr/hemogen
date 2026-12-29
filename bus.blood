@@ -1,0 +1,218 @@
+namespace hemogen
+
+pub const BUS_CYCLES_PER_LINE: u32 = 488
+pub const BUS_LINES_PER_FRAME: u32 = 262
+
+pub struct Bus {
+    pub rom: Vec<u8>
+    pub ram: Vec<u8>
+    pub vdp: Vdp
+    pub io: Vec<u8>
+    pub bank: Vec<u8>
+    pub cycles: u64
+    pub line_cycle: u32
+    pub flat: bool
+    pub flat_keys: Vec<u32>
+    pub flat_values: Vec<u8>
+}
+
+pub fn Bus.new(move rom: Vec<u8>) -> Bus {
+    let io: Vec<u8> = Vec.filled(32u64, 0u8)
+    io[1] = 0x80
+    Bus {
+        rom
+        ram: Vec.filled(65536u64, 0u8)
+        vdp: Vdp.new()
+        io
+        bank: Vec.filled(32u64, 0u8)
+        cycles: 0
+        line_cycle: 0
+        flat: false
+        flat_keys: Vec.new()
+        flat_values: Vec.new()
+    }
+}
+
+pub fn Bus.new_flat() -> Bus {
+    let bus = Bus.new(Vec.new())
+    bus.flat = true
+    bus
+}
+
+pub fn Bus.clear_flat(mut b: Bus) {
+    b.flat_keys.clear()
+    b.flat_values.clear()
+}
+
+fn Bus.flat_read(b: Bus, addr: u32) -> u8 {
+    let i = 0
+    while i < b.flat_keys.len() {
+        if b.flat_keys[i] == addr {
+            return b.flat_values[i]
+        }
+        i += 1
+    }
+    0
+}
+
+pub fn Bus.flat_set(mut b: Bus, addr: u32, value: u8) {
+    b.flat_write(addr, value)
+}
+
+fn Bus.flat_write(mut b: Bus, addr: u32, value: u8) {
+    let i = 0
+    while i < b.flat_keys.len() {
+        if b.flat_keys[i] == addr {
+            b.flat_values[i] = value
+            return
+        }
+        i += 1
+    }
+    b.flat_keys.push(addr)
+    b.flat_values.push(value)
+}
+
+pub fn Bus.flat_get(b: Bus, addr: u32) -> u8 {
+    b.flat_read(addr)
+}
+
+pub fn Bus.read_u8(mut b: Bus, addr: u32) -> u8 {
+    let a = addr & 0xffffff
+    if b.flat {
+        return b.flat_read(a)
+    }
+    if a < 0x400000 {
+        if b.rom.len() == 0 {
+            return 0xff
+        }
+        b.rom[a.to_u64() % b.rom.len()]
+    } else if a >= 0xa00000 && a < 0xa10000 {
+        0
+    } else if a >= 0xa10000 && a < 0xa10020 {
+        b.io[(a - 0xa10000).to_u64()]
+    } else if a >= 0xa13000 && a < 0xa13020 {
+        b.bank[(a - 0xa13000).to_u64()]
+    } else if a >= 0xc00000 && a < 0xc00020 {
+        let word = b.read_vdp_word(a)
+        if (a & 1) == 0 {
+            (word >> 8).to_u8()
+        } else {
+            (word & 0xff).to_u8()
+        }
+    } else if a >= 0xe00000 {
+        b.ram[(a & 0xffff).to_u64()]
+    } else {
+        0xff
+    }
+}
+
+pub fn Bus.write_u8(mut b: Bus, addr: u32, value: u8) {
+    let a = addr & 0xffffff
+    if b.flat {
+        b.flat_write(a, value)
+        return
+    }
+    if a < 0x400000 {
+        return
+    } else if a >= 0xa00000 && a < 0xa10000 {
+        return
+    } else if a >= 0xa10000 && a < 0xa10020 {
+        b.io[(a - 0xa10000).to_u64()] = value
+    } else if a >= 0xa13000 && a < 0xa13020 {
+        b.bank[(a - 0xa13000).to_u64()] = value
+    } else if a >= 0xc00000 && a < 0xc00020 {
+        return
+    } else if a >= 0xe00000 {
+        b.ram[(a & 0xffff).to_u64()] = value
+    }
+}
+
+fn Bus.read_vdp_word(mut b: Bus, a: u32) -> u16 {
+    let off = (a - 0xc00000) & 0x1e
+    if off == 0 || off == 2 {
+        b.vdp.read_data()
+    } else if off == 4 || off == 6 {
+        b.vdp.read_status()
+    } else {
+        b.vdp.read_hv()
+    }
+}
+
+fn Bus.write_vdp_word(mut b: Bus, a: u32, value: u16) {
+    let off = (a - 0xc00000) & 0x1e
+    if off == 0 || off == 2 {
+        b.vdp.write_data(value)
+    } else if off == 4 || off == 6 {
+        let needs_dma = b.vdp.write_control(value)
+        if needs_dma {
+            b.vdp_dma()
+        }
+    }
+}
+
+pub fn Bus.read_u16(mut b: Bus, addr: u32) -> u16 {
+    let a = addr & 0xffffff
+    if a >= 0xc00000 && a < 0xc00020 {
+        return b.read_vdp_word(a)
+    }
+    let hi = b.read_u8(a).to_u16()
+    let lo = b.read_u8((a + 1) & 0xffffff).to_u16()
+    (hi << 8) | lo
+}
+
+pub fn Bus.write_u16(mut b: Bus, addr: u32, value: u16) {
+    let a = addr & 0xffffff
+    if a >= 0xc00000 && a < 0xc00020 {
+        b.write_vdp_word(a, value)
+        return
+    }
+    b.write_u8(a, (value >> 8).to_u8())
+    b.write_u8((a + 1) & 0xffffff, (value & 0xff).to_u8())
+}
+
+pub fn Bus.read_u32(mut b: Bus, addr: u32) -> u32 {
+    let hi = b.read_u16(addr).to_u32()
+    let lo = b.read_u16((addr + 2) & 0xffffff).to_u32()
+    (hi << 16) | lo
+}
+
+pub fn Bus.write_u32(mut b: Bus, addr: u32, value: u32) {
+    b.write_u16(addr, (value >> 16).to_u16())
+    b.write_u16((addr + 2) & 0xffffff, (value & 0xffff).to_u16())
+}
+
+fn Bus.vdp_dma(mut b: Bus) {
+    let length = b.vdp.dma_length()
+    let high: u32 = (b.vdp.regs[23] & 0x7f).to_u32() << 17
+    let source: u32 = (b.vdp.regs[22].to_u32() << 9) | (b.vdp.regs[21].to_u32() << 1)
+    for i in 0..length.to_u64() {
+        let offset = (source + (i.to_u32() * 2)) & 0x1ffff
+        let word = b.read_u16((high | offset) & 0xffffff)
+        b.vdp.write_target(word)
+        b.vdp.address = b.vdp.address.wrapping_add(b.vdp.regs[15].to_u16())
+    }
+    let end = (source + length * 2) & 0x1ffff
+    b.vdp.regs[21] = ((end >> 1) & 0xff).to_u8()
+    b.vdp.regs[22] = ((end >> 9) & 0xff).to_u8()
+    b.vdp.finish_dma()
+}
+
+pub fn Bus.tick(mut b: Bus, cycles: u32) {
+    b.cycles += cycles.to_u64()
+    b.line_cycle += cycles
+    b.vdp.line_cycle = b.line_cycle
+    while b.line_cycle >= BUS_CYCLES_PER_LINE {
+        b.line_cycle -= BUS_CYCLES_PER_LINE
+        b.vdp.line_cycle = b.line_cycle
+        b.vdp.start_hblank()
+        let _ = b.vdp.start_line()
+    }
+}
+
+pub fn Bus.irq_level(b: Bus) -> u8 {
+    b.vdp.irq_level
+}
+
+pub fn Bus.acknowledge_irq(mut b: Bus, level: u8) {
+    b.vdp.acknowledge(level)
+}
