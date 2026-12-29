@@ -69,11 +69,18 @@ Download [Tom Harte SingleStepTests](https://github.com/SingleStepTests/680x0):
 - WAV encoder ✓
 - CLI audio output ✓
 
-**v3 (Planned)**
-- Full Z80 instruction set
-- Cycle-accurate timing
-- PAL region support
-- Save state
+**v3 (In Progress)**
+- Integration tests ✓
+- Timing controller ✓
+- Region support (NTSC/PAL) ✓
+- Save state (planned)
+- Full Z80 instruction set (planned)
+
+**v4+ (Planned)**
+- WebAssembly target
+- Performance optimization
+- Extended ROM formats
+- Debugger UI
 
 ## Testing
 
