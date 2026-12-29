@@ -11,6 +11,10 @@ fn run_emulation(rom_path: str, audio_output: bool) needs { std.sys.Fs, std.sys.
     cpu.reset(mut bus)
     if audio_output {
         bus.audio_enabled = true
+        bus.ym2612.write(0xb0, 0x07)
+        bus.ym2612.write(0xa0, 0x44)
+        bus.ym2612.write(0xa4, 0x22)
+        bus.ym2612.write(0x28, 0xf0)
     }
     let start_frames = bus.vdp.frames
     while bus.vdp.frames < start_frames + 1 {

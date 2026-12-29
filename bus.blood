@@ -15,6 +15,7 @@ pub struct Bus {
     pub psg: PSG
     pub audio_buffer: Vec<i16>
     pub audio_enabled: bool
+    pub audio_accum: u32
     pub cycles: u64
     pub line_cycle: u32
     pub flat: bool
@@ -37,6 +38,7 @@ pub fn Bus.new(move rom: Vec<u8>) -> Bus {
         psg: PSG.new()
         audio_buffer: Vec.new()
         audio_enabled: false
+        audio_accum: 0
         cycles: 0
         line_cycle: 0
         flat: false
@@ -230,10 +232,9 @@ pub fn Bus.tick(mut b: Bus, cycles: u32) {
         let _ = b.vdp.start_line()
     }
     if b.audio_enabled {
-        let accum: u32 = 0
-        accum += cycles
-        while accum >= 174 {
-            accum -= 174
+        b.audio_accum += cycles
+        while b.audio_accum >= 174 {
+            b.audio_accum -= 174
             let ys = b.ym2612.next_sample()
             let ps = b.psg.next_sample()
             let mixed: i32 = (ys.to_i32() + ps.to_i32()) / 2
