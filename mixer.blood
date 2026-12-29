@@ -1,0 +1,94 @@
+namespace hemogen
+
+pub const MIXER_BUFFER_SIZE: u32 = 4410
+
+pub struct AudioMixer {
+    pub ym_buffer: Vec<i16>
+    pub psg_buffer: Vec<i16>
+    pub output_buffer: Vec<i16>
+    pub sample_count: u32
+}
+
+pub fn AudioMixer.new() -> AudioMixer {
+    AudioMixer {
+        ym_buffer: Vec.filled(MIXER_BUFFER_SIZE.to_u64(), 0i16)
+        psg_buffer: Vec.filled(MIXER_BUFFER_SIZE.to_u64(), 0i16)
+        output_buffer: Vec.filled(MIXER_BUFFER_SIZE.to_u64(), 0i16)
+        sample_count: 0
+    }
+}
+
+pub fn AudioMixer.mix(mut mixer: AudioMixer) {
+    let i: u32 = 0
+    while i < MIXER_BUFFER_SIZE {
+        let ym_sample = mixer.ym_buffer[i.to_u64()].to_i32()
+        let psg_sample = mixer.psg_buffer[i.to_u64()].to_i32()
+        let mixed = (ym_sample + psg_sample) / 2
+        let clamped: i16 = if mixed > 32767 { 32767i16 } else if mixed < -32768 { -32768i16 } else { mixed.to_i16() }
+        mixer.output_buffer[i.to_u64()] = clamped
+        i += 1
+    }
+}
+
+pub fn AudioMixer.reset(mut mixer: AudioMixer) {
+    let i: u32 = 0
+    while i < MIXER_BUFFER_SIZE {
+        mixer.ym_buffer[i.to_u64()] = 0
+        mixer.psg_buffer[i.to_u64()] = 0
+        mixer.output_buffer[i.to_u64()] = 0
+        i += 1
+    }
+    mixer.sample_count = 0
+}
+
+pub fn AudioMixer.add_ym_sample(mut mixer: AudioMixer, sample: i16) {
+    if mixer.sample_count < MIXER_BUFFER_SIZE {
+        mixer.ym_buffer[mixer.sample_count.to_u64()] = sample
+    }
+}
+
+pub fn AudioMixer.add_psg_sample(mut mixer: AudioMixer, sample: i16) {
+    if mixer.sample_count < MIXER_BUFFER_SIZE {
+        mixer.psg_buffer[mixer.sample_count.to_u64()] = sample
+    }
+}
+
+pub fn AudioMixer.advance(mut mixer: AudioMixer) {
+    mixer.sample_count = mixer.sample_count.wrapping_add(1)
+    if mixer.sample_count >= MIXER_BUFFER_SIZE {
+        mixer.mix()
+        mixer.reset()
+    }
+}
+
+test "mixer initialized" {
+    let m = AudioMixer.new()
+    assert m.ym_buffer.len() == 4410
+    assert m.psg_buffer.len() == 4410
+    assert m.output_buffer.len() == 4410
+    assert m.sample_count == 0
+}
+
+test "mixer add samples" {
+    let m = AudioMixer.new()
+    m.add_ym_sample(100i16)
+    m.add_psg_sample(50i16)
+    assert m.ym_buffer[0] == 100i16
+    assert m.psg_buffer[0] == 50i16
+}
+
+test "mixer mix samples" {
+    let m = AudioMixer.new()
+    m.add_ym_sample(100i16)
+    m.add_psg_sample(50i16)
+    m.mix()
+    assert m.output_buffer[0] == 75i16
+}
+
+test "mixer clamp overflow" {
+    let m = AudioMixer.new()
+    m.add_ym_sample(32700i16)
+    m.add_psg_sample(32700i16)
+    m.mix()
+    assert m.output_buffer[0] == 32767i16
+}
