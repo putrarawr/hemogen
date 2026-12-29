@@ -9,6 +9,7 @@ pub struct Bus {
     pub vdp: Vdp
     pub io: Vec<u8>
     pub bank: Vec<u8>
+    pub joypad: Joypad
     pub cycles: u64
     pub line_cycle: u32
     pub flat: bool
@@ -25,6 +26,7 @@ pub fn Bus.new(move rom: Vec<u8>) -> Bus {
         vdp: Vdp.new()
         io
         bank: Vec.filled(32u64, 0u8)
+        joypad: Joypad.new()
         cycles: 0
         line_cycle: 0
         flat: false
@@ -89,7 +91,12 @@ pub fn Bus.read_u8(mut b: Bus, addr: u32) -> u8 {
     } else if a >= 0xa00000 && a < 0xa10000 {
         0
     } else if a >= 0xa10000 && a < 0xa10020 {
-        b.io[(a - 0xa10000).to_u64()]
+        let off = (a - 0xa10000).to_u64()
+        if off == 3 || off == 5 || off == 4 || off == 6 {
+            b.joypad.read(a)
+        } else {
+            b.io[off]
+        }
     } else if a >= 0xa13000 && a < 0xa13020 {
         b.bank[(a - 0xa13000).to_u64()]
     } else if a >= 0xc00000 && a < 0xc00020 {
@@ -117,7 +124,12 @@ pub fn Bus.write_u8(mut b: Bus, addr: u32, value: u8) {
     } else if a >= 0xa00000 && a < 0xa10000 {
         return
     } else if a >= 0xa10000 && a < 0xa10020 {
-        b.io[(a - 0xa10000).to_u64()] = value
+        let off = (a - 0xa10000).to_u64()
+        if off == 4 || off == 6 {
+            b.joypad.write(a, value)
+        } else {
+            b.io[off] = value
+        }
     } else if a >= 0xa13000 && a < 0xa13020 {
         b.bank[(a - 0xa13000).to_u64()] = value
     } else if a >= 0xc00000 && a < 0xc00020 {

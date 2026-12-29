@@ -1,0 +1,60 @@
+namespace hemogen
+
+pub struct Joypad {
+    pub p1_data: u8
+    pub p2_data: u8
+    pub p1_ctrl: u8
+    pub p2_ctrl: u8
+}
+
+pub fn Joypad.new() -> Joypad {
+    Joypad {
+        p1_data: 0xff
+        p2_data: 0xff
+        p1_ctrl: 0x00
+        p2_ctrl: 0x00
+    }
+}
+
+pub fn Joypad.read(j: Joypad, port: u32) -> u8 {
+    if port == 0xa10003 {
+        j.p1_data
+    } else if port == 0xa10005 {
+        j.p2_data
+    } else if port == 0xa10004 {
+        (j.p1_ctrl & 0x40) | 0x3f
+    } else if port == 0xa10006 {
+        (j.p2_ctrl & 0x40) | 0x3f
+    } else {
+        0xff
+    }
+}
+
+pub fn Joypad.write(mut j: Joypad, port: u32, value: u8) {
+    if port == 0xa10004 {
+        j.p1_ctrl = value
+    } else if port == 0xa10006 {
+        j.p2_ctrl = value
+    }
+}
+
+pub fn Joypad.set_p1(mut j: Joypad, up: bool, down: bool, left: bool, right: bool, a: bool, b: bool, c: bool, start: bool) {
+    let d: u32 = (if !right { 0 } else { 1 }) | (if !left { 0 } else { 2 }) | (if !down { 0 } else { 4 }) | (if !up { 0 } else { 8 }) | (if !b { 0 } else { 16 }) | (if !c { 0 } else { 32 }) | (if !start { 0 } else { 64 })
+    j.p1_data = d.to_u8()
+}
+
+test "joypad default all released" {
+    let j = Joypad.new()
+    assert j.read(0xa10003) == 0xff
+    assert j.read(0xa10005) == 0xff
+}
+
+test "joypad set p1 buttons" {
+    let j = Joypad.new()
+    j.set_p1(false, true, false, true, true, true, true, true)
+    let data = j.read(0xa10003)
+    assert (data & 0x01) == 0x01
+    assert (data & 0x02) == 0x00
+    assert (data & 0x04) == 0x00
+    assert (data & 0x08) == 0x00
+}
