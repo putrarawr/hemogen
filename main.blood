@@ -4,18 +4,34 @@ fn usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("usage: hemogen run <rom> | hemogen cputest <file.json>\n")?
 }
 
-fn run_emulation(rom_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, RomError } {
+fn run_emulation(rom_path: str, audio_output: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, RomError } {
     let rom = Rom.load(rom_path)?
     let cpu = Cpu.new()
     let bus = Bus.new(move rom.bytes)
     cpu.reset(mut bus)
     let start_frames = bus.vdp.frames
+    let mixer = AudioMixer.new()
     while bus.vdp.frames < start_frames + 1 {
         let cycles = cpu.step(mut bus)
         bus.tick(cycles)
     }
-    let ppm = frame_ppm(bus.vdp)
-    std.sys.Stdio.write_out(ppm)?
+    if audio_output {
+        let header = WavHeader.new(4410)
+        let header_bytes = header.to_bytes()
+        std.sys.Stdio.write_out(header_bytes)?
+        let audio_bytes: Vec<u8> = Vec.new()
+        let i: u64 = 0
+        while i < mixer.output_buffer.len() {
+            let sample = mixer.output_buffer[i]
+            audio_bytes.push((sample & 0xff).to_u8())
+            audio_bytes.push(((sample >> 8) & 0xff).to_u8())
+            i += 1
+        }
+        std.sys.Stdio.write_out(audio_bytes)?
+    } else {
+        let ppm = frame_ppm(bus.vdp)
+        std.sys.Stdio.write_out(ppm)?
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -46,7 +62,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 usage()?
                 return 2
             }
-            run_emulation(args[1])?
+            let audio_out = args.len() > 2 && args[2] == "--audio"
+            run_emulation(args[1], audio_out)?
             return 0
         }
         usage()?
