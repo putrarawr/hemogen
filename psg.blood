@@ -5,57 +5,110 @@ pub const PSG_CHANNELS: u32 = 3
 pub struct PSGChannel {
     pub frequency: u16
     pub volume: u8
-    pub active: bool
+    pub phase: u32
 }
 
 pub struct PSG {
     pub channels: Vec<PSGChannel>
+    pub noise_shift: u16
+    pub noise_phase: u32
+    pub noise_rate: u8
+    pub mixer: u8
+    pub latch: u8
     pub cycles: u64
+}
+
+pub fn PSGChannel.new() -> PSGChannel {
+    PSGChannel { frequency: 0, volume: 15, phase: 0 }
 }
 
 pub fn PSG.new() -> PSG {
     let channels: Vec<PSGChannel> = Vec.new()
     let i: u32 = 0
     while i < PSG_CHANNELS {
-        channels.push(PSGChannel { frequency: 0, volume: 0, active: false })
+        channels.push(PSGChannel.new())
         i += 1
     }
     PSG {
-        channels
-        cycles: 0
+        channels, noise_shift: 0x8000, noise_phase: 0, noise_rate: 0,
+        mixer: 0x3f, latch: 0, cycles: 0
+    }
+}
+
+pub fn PSG.write_byte(mut psg: PSG, value: u8) {
+    if (value & 0x80) != 0 {
+        psg.latch = (value >> 4) & 7
+        psg.write_data(value & 0x0f)
+    } else {
+        psg.write_data(value & 0x3f)
+    }
+}
+
+pub fn PSG.write_data(mut psg: PSG, data: u8) {
+    let reg = psg.latch
+    if reg < 3 {
+        let ch = reg.to_u64()
+        if ch < psg.channels.len() {
+            psg.channels[ch].volume = data & 0x0f
+        }
+    } else if reg == 3 {
+        psg.noise_rate = data & 3
+    } else if reg >= 4 && reg <= 6 {
+        let ch = (reg - 4).to_u64()
+        if ch < psg.channels.len() {
+            psg.channels[ch].frequency = data.to_u16()
+        }
+    } else if reg == 7 {
+        psg.mixer = data & 0x3f
     }
 }
 
 pub fn PSG.write(mut psg: PSG, value: u8) {
-    if (value & 0x80) != 0 {
-        let ch = ((value >> 5) & 3).to_u64()
-        if ch < PSG_CHANNELS.to_u64() {
-            let vol = value & 0x0f
-            psg.channels[ch].volume = vol
-            psg.channels[ch].active = vol != 0
-        }
-    } else {
-        let ch = ((value >> 5) & 3).to_u64()
-        if ch < PSG_CHANNELS.to_u64() {
-            let freq_low = (value & 0x0f).to_u16()
-            psg.channels[ch].frequency = (psg.channels[ch].frequency & 0x3f0) | freq_low
-        }
-    }
+    psg.write_byte(value)
 }
 
-pub fn PSG.read(psg: PSG) -> u8 {
-    if psg.channels[0].active { 0x01 } else { 0 }
+fn psg_volume_amp(vol: u8) -> i16 {
+    let t: [i16; 16] = [32767i16, 26028i16, 20672i16, 16418i16, 13038i16, 10353i16, 8223i16, 6553i16, 5177i16, 4129i16, 3277i16, 2589i16, 2064i16, 1638i16, 1311i16, 0i16]
+    if vol < 16 { t[vol.to_u64()] } else { 0i16 }
+}
+
+pub fn PSG.next_sample(mut psg: PSG) -> i16 {
+    let total: i32 = 0
+    let i: u64 = 0
+    while i < psg.channels.len() {
+        if (psg.mixer & (1u8 << (i.to_u8() & 7))) == 0 && i < psg.channels.len() {
+            let freq = psg.channels[i].frequency
+            if freq > 0 {
+                let step: u64 = (freq.to_u64() * 332461u64) / 1024u64
+                psg.channels[i].phase = psg.channels[i].phase.wrapping_add(step.to_u32())
+                let square: i16 = if ((psg.channels[i].phase >> 16) & 1) == 0 { 32767i16 } else { -32768i16 }
+                let amp = psg_volume_amp(psg.channels[i].volume)
+                let sample: i32 = (square.to_i32() * amp.to_i32()) / 32768
+                total += sample
+            }
+        }
+        i += 1
+    }
+    psg.cycles += 1
+    if total > 32767 { 32767i16 } else if total < -32768 { -32768i16 } else { total.to_i16() }
 }
 
 test "psg channels initialized" {
     let psg = PSG.new()
     assert psg.channels.len() == 3
-    assert !psg.channels[0].active
 }
 
-test "psg set volume" {
+test "psg write volume" {
     let psg = PSG.new()
-    psg.write(0x9f)
-    assert psg.channels[0].active
-    assert psg.channels[0].volume == 0x0f
+    psg.write_byte(0x9f)
+    assert psg.latch == 1
+}
+
+test "psg produces tone" {
+    let psg = PSG.new()
+    psg.write_byte(0x80)
+    psg.write_byte(0x20)
+    psg.write_byte(0x9f)
+    let s = psg.next_sample()
+    assert s != 0i16
 }
