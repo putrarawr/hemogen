@@ -1,11 +1,24 @@
 namespace hemogen
 
 pub const YM2612_CHANNELS: u32 = 6
+pub const YM2612_OPERATORS: u32 = 4
+
+pub struct YM2612Operator {
+    pub ar: u8
+    pub dr: u8
+    pub sr: u8
+    pub rr: u8
+    pub tl: u8
+    pub output: i16
+}
 
 pub struct YM2612Channel {
     pub note: u8
     pub volume: u8
     pub active: bool
+    pub operators: Vec<YM2612Operator>
+    pub algorithm: u8
+    pub feedback: u8
 }
 
 pub struct YM2612 {
@@ -13,11 +26,39 @@ pub struct YM2612 {
     pub cycles: u64
 }
 
+pub fn YM2612Operator.new() -> YM2612Operator {
+    YM2612Operator {
+        ar: 0
+        dr: 0
+        sr: 0
+        rr: 0
+        tl: 0
+        output: 0
+    }
+}
+
+pub fn YM2612Channel.new() -> YM2612Channel {
+    let ops: Vec<YM2612Operator> = Vec.new()
+    let i: u32 = 0
+    while i < YM2612_OPERATORS {
+        ops.push(YM2612Operator.new())
+        i += 1
+    }
+    YM2612Channel {
+        note: 0
+        volume: 0
+        active: false
+        operators: ops
+        algorithm: 0
+        feedback: 0
+    }
+}
+
 pub fn YM2612.new() -> YM2612 {
     let channels: Vec<YM2612Channel> = Vec.new()
     let i: u32 = 0
     while i < YM2612_CHANNELS {
-        channels.push(YM2612Channel { note: 0, volume: 0, active: false })
+        channels.push(YM2612Channel.new())
         i += 1
     }
     YM2612 {
@@ -32,6 +73,12 @@ pub fn YM2612.write(mut ym: YM2612, addr: u8, value: u8) {
         if ch < YM2612_CHANNELS.to_u64() {
             ym.channels[ch].active = (value & 0xf0) != 0
             ym.channels[ch].volume = (value & 0x7f)
+        }
+    } else if addr >= 0xb0 && addr < 0xb7 {
+        let ch = (addr - 0xb0).to_u64()
+        if ch < YM2612_CHANNELS.to_u64() {
+            ym.channels[ch].algorithm = (value & 7)
+            ym.channels[ch].feedback = ((value >> 3) & 7)
         }
     }
 }
@@ -48,6 +95,7 @@ test "ym2612 channels initialized" {
     let ym = YM2612.new()
     assert ym.channels.len() == 6
     assert !ym.channels[0].active
+    assert ym.channels[0].operators.len() == 4
 }
 
 test "ym2612 write channel" {
@@ -55,4 +103,11 @@ test "ym2612 write channel" {
     ym.write(0x28, 0xf0)
     assert ym.channels[0].active
     assert ym.channels[0].volume == 0x70
+}
+
+test "ym2612 set algorithm" {
+    let ym = YM2612.new()
+    ym.write(0xb0, 0x03)
+    assert ym.channels[0].algorithm == 3
+    assert ym.channels[0].feedback == 0
 }
